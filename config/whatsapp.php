@@ -1,0 +1,17 @@
+<?php
+// Per-number credentials (phone_number_id, WABA id, access token) live in the `channels`
+// table (token encrypted). Only app-wide Meta settings are read from the environment.
+return [
+    'graph_url'    => 'https://graph.facebook.com/' . env('META_GRAPH_API_VERSION', 'v21.0'),
+    'verify_token' => env('WEBHOOK_VERIFY_TOKEN', ''),
+    'app_id'       => env('META_APP_ID', ''), // optional: lets the webhook check confirm it is OUR app that is subscribed
+    'app_secret'   => env('META_APP_SECRET', ''),
+    // Per-kind size limits in MB (WhatsApp Cloud API maximums). Lower them here if you want stricter limits.
+    'media_limits_mb' => ['image' => 5, 'sticker' => 1, 'audio' => 16, 'video' => 16, 'document' => 100],
+    // cURL behaviour (seconds) and how many times a temporary failure is attempted in total
+    'connect_timeout' => 10,
+    'timeout'        => 30,
+    'upload_timeout'  => 120,
+    'max_attempts'    => 3,
+    'allow_http'      => false, // tests only: lets the client talk to a local mock server
+];

@@ -1,0 +1,34 @@
+# Awan Solutions — web root (document root of inbox.maliksolution.com in the recommended layout).
+Options -Indexes -MultiViews
+DirectoryIndex index.php
+
+<IfModule mod_rewrite.c>
+RewriteEngine On
+
+# Optional web-server-level HTTPS redirect (the app also enforces HTTPS when APP_URL starts with https:// or FORCE_HTTPS=true).
+# Uncomment if you prefer Apache to do it, e.g. for static files too:
+# RewriteCond %{HTTPS} off
+# RewriteCond %{HTTP:X-Forwarded-Proto} !https
+# RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# real files (assets, webhooks/whatsapp.php) are served as they are; everything else goes to the front controller
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [L]
+</IfModule>
+
+# Never serve dotfiles, the path helper, or anything that looks like source/config/data.
+<IfModule mod_authz_core.c>
+  <FilesMatch "^(\.|_app_root\.php$)">
+    Require all denied
+  </FilesMatch>
+  <FilesMatch "\.(env|sql|md|log|lock|key|bak|ini|json|ya?ml|sh|phps|inc|zip|tar|gz)$">
+    Require all denied
+  </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+  <FilesMatch "^(\.|_app_root\.php$)|\.(env|sql|md|log|lock|key|bak|ini|json|ya?ml|sh|phps|inc|zip|tar|gz)$">
+    Order allow,deny
+    Deny from all
+  </FilesMatch>
+</IfModule>

@@ -1,0 +1,33 @@
+# Awan Solutions — project root .htaccess.
+#
+# RECOMMENDED install keeps this whole folder OUTSIDE the web root (see docs/INSTALL.md) and this file is never reached.
+# FALLBACK (shared hosting that cannot place folders outside the web root): put the whole project in the document root.
+# These rules then (1) refuse every private folder and file type and (2) serve the site from public/.
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+RewriteEngine On
+
+# private folders: never reachable from the web
+RewriteRule ^(app|config|database|resources|routes|storage|cron|bin|docs|vendor|deploy|tests)(/|$) - [F,L,NC]
+# dotfiles (.env, .git, …) except Let's Encrypt/AutoSSL validation
+RewriteRule (^|/)\.(?!well-known) - [F,L]
+# source, config and data files
+RewriteRule \.(env|sql|md|lock|log|key|bak|ini|json|ya?ml|sh|phps|inc|zip|tar|gz)$ - [F,L,NC]
+
+# everything else is served from public/ (the condition stops the rewrite from looping)
+RewriteCond %{REQUEST_URI} !/public/
+RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>
+
+<IfModule mod_authz_core.c>
+  <FilesMatch "^(\.env.*|composer\.(json|lock)|README\.md)$">
+    Require all denied
+  </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+  <FilesMatch "^(\.env.*|composer\.(json|lock)|README\.md)$">
+    Order allow,deny
+    Deny from all
+  </FilesMatch>
+</IfModule>

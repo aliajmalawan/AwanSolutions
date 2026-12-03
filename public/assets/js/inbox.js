@@ -1,0 +1,391 @@
+/* Inbox UI: polling list + thread, send text/media/template, assign, status, notes. */
+(() => {
+  const { api, esc } = App;
+  const $ = id => document.getElementById(id);
+  const root = $('inbox');
+  const ME = +root.dataset.me;
+  // What this role may do (server re-checks every action; this only hides controls that would be refused).
+  const CAP = Object.fromEntries(['reply', 'attach', 'note', 'resolve', 'assign'].map(k => [k, root.dataset[k] === '1']));
+  const hideIf = (id, cond) => $(id).classList.toggle('d-none', cond);
+  hideIf('assignSel', !CAP.assign); hideIf('teamSel', !CAP.assign); hideIf('statusSel', !CAP.resolve); hideIf('transferBtn', !CAP.assign); hideIf('resolveBtn', !CAP.resolve);
+  hideIf('attachBtn', !CAP.attach); hideIf('emojiBtn', !CAP.reply && !CAP.note); hideIf('tplBtn', !CAP.reply); hideIf('sendBtn', !CAP.reply); hideIf('noteBtn', !CAP.note);
+  hideIf('composer', !CAP.reply && !CAP.note);
+
+  const st = {
+    filter: root.dataset.filter || 'all', channel: +root.dataset.channel || 0, q: '',
+    convId: 0, conv: null, lastId: 0, lastNote: 0, items: [], file: null, tpls: [], sending: false,
+  };
+
+  // ---------- helpers ----------
+  const initials = n => (n || '?').replace(/^\+/, '').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '#';
+  const fmtTime = iso => App.fmt.time(iso);
+  const fmtList = iso => {
+    if (!iso) return '';
+    const d = new Date(iso), now = new Date();
+    if (App.fmt.isToday(iso)) return fmtTime(iso);
+    if ((now - d) < 6 * 864e5) return App.fmt.weekday(iso);
+    return App.fmt.date(iso);
+  };
+  const fmtDay = iso => {
+    if (App.fmt.isToday(iso)) return 'Today';
+    if (App.fmt.isYesterday(iso)) return 'Yesterday';
+    return App.fmt.date(iso);
+  };
+  const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+  const toast = (msg, type = 'danger') => App.toast(msg, type);
+
+  // ---------- conversation list ----------
+  async function loadList() {
+    try {
+      const p = new URLSearchParams({ filter: st.filter, channel_id: st.channel, q: st.q });
+      const r = await api('/api/conversations?' + p, { quiet: true });
+      st.items = r.items; renderList(); renderCounts(r.counts);
+    } catch (e) { /* transient */ }
+  }
+  const FILTER_TITLES = { all: 'All conversations', unread: 'Unread', mine: 'Assigned to me', unassigned: 'Unassigned', team: 'My teams', closed: 'Resolved', open: 'Open conversations' };
+  function renderCounts(c) {
+    if (!c) return;
+    document.querySelectorAll('[data-cnt]').forEach(b => { const n = c.filters[b.dataset.cnt] || 0; b.textContent = n || ''; });
+    document.querySelectorAll('[data-chcnt]').forEach(b => { const n = (c.channels[b.dataset.chcnt] || {}).unread || 0; b.textContent = n || ''; });
+    $('listTitle').textContent = FILTER_TITLES[st.filter] || 'Conversations';
+    $('listCount').textContent = st.items.length ? st.items.length + (st.items.length >= 150 ? '+' : '') : '';
+  }
+  function renderList() {
+    const box = $('convItems');
+    if (!st.items.length) { box.innerHTML = `<div class="text-center text-muted p-4 small"><i class="fa-regular fa-comments fs-3 d-block mb-2"></i>${st.q ? 'No conversation matches your search' : 'No conversations here'}</div>`; return; }
+    box.innerHTML = st.items.map(c => `
+      <div class="conv-item ${c.id === st.convId ? 'active' : ''}" data-id="${c.id}">
+        <span class="bar" style="background:${esc(c.color)}"></span>
+        <div class="avatar-wrap"><div class="avatar">${esc(initials(c.name))}</div>${c.window_open ? '<span class="live-dot" title="Active: the customer wrote within the last 24 hours"></span>' : ''}</div>
+        <div class="conv-body">
+          <div class="conv-title"><span class="name">${esc(c.name)}</span><span class="conv-meta ${c.unread ? 'text-success fw-semibold' : ''}">${fmtList(c.last_at)}</span></div>
+          <div class="conv-phone">+${esc(c.wa_id)}</div>
+          <div class="d-flex justify-content-between gap-2">
+            <span class="conv-preview ${c.unread ? 'fw-semibold text-body' : ''}">${esc(c.preview || 'No messages yet')}</span>
+            ${c.unread ? `<span class="unread-badge">${c.unread}</span>` : ''}
+          </div>
+          <div class="conv-meta"><span class="chip" style="background:${esc(c.color)}">${esc(c.channel_name)}</span>
+            ${c.agent_name ? ` · <span class="agent-dot ${c.agent_online ? 'on' : ''}" title="${c.agent_online ? 'Agent online' : 'Agent offline'}"></span>${esc(c.agent_name)}` : ' · <em>unassigned</em>'}${c.team_name ? ' · <i class="fa-solid fa-people-group"></i> ' + esc(c.team_name) : ''}
+            ${c.follow_up ? '<span class="badge text-bg-warning" title="' + esc(c.follow_up_reason || 'Follow-up') + '"><i class="fa-solid fa-flag"></i> Follow-up</span> ' : ''}<span class="status-pill st-${esc(c.status)}">${c.status === 'closed' ? 'resolved' : esc(c.status)}</span></div>
+        </div>
+      </div>`).join('');
+  }
+  $('convItems').addEventListener('click', e => {
+    const it = e.target.closest('.conv-item'); if (it) openConv(+it.dataset.id);
+  });
+  const syncFilterButtons = () => {
+    document.querySelectorAll('#filters button').forEach(b => b.classList.toggle('active', b.dataset.f === st.filter));
+    document.querySelectorAll('#chanList button').forEach(b => b.classList.toggle('active', +b.dataset.ch === st.channel));
+    $('filterSel').value = st.filter; $('channelSel').value = st.channel;
+  };
+  const setFilter = f => { st.filter = f; syncFilterButtons(); loadList(); };
+  const setChannel = id => {
+    st.channel = id; syncFilterButtons(); loadList();
+    App.api('/api/active-channel', { method: 'POST', json: { channel_id: id }, quiet: true }).catch(() => {});
+  };
+  $('filters').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setFilter(b.dataset.f); });
+  $('chanList').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setChannel(+b.dataset.ch); });
+  $('filterSel').addEventListener('change', e => setFilter(e.target.value));
+  $('channelSel').addEventListener('change', e => setChannel(+e.target.value));
+  let qTimer;
+  for (const id of ['q', 'qM']) $(id).addEventListener('input', e => {
+    $(id === 'q' ? 'qM' : 'q').value = e.target.value; // the two search boxes (wide / narrow layouts) stay in step
+    clearTimeout(qTimer); qTimer = setTimeout(() => { st.q = e.target.value.trim(); loadList(); }, 300);
+  });
+
+  // ---------- thread ----------
+  async function openConv(id) {
+    st.convId = id; st.lastId = 0; st.lastNote = 0; st.file = null; clearAttach();
+    $('msgs').innerHTML = '<div class="text-center text-muted small p-3">Loading…</div>';
+    $('chatEmpty').style.display = 'none';
+    const pane = $('chatPane'); pane.classList.remove('d-none'); pane.style.display = 'flex';
+    root.classList.add('chat-open');
+    history.replaceState(null, '', location.pathname + '?c=' + id);
+    renderList();
+    try {
+      const r = await api(`/api/messages?conversation_id=${id}&mark_read=1`);
+      setConv(r.conversation);
+      $('msgs').innerHTML = '';
+      if (r.has_more) $('msgs').insertAdjacentHTML('afterbegin', '<button class="btn btn-sm btn-light align-self-center" id="olderBtn">Load older messages</button>');
+      appendMessages(r.messages, true);
+      if (CAP.assign) loadAgents();
+      loadList();
+    } catch (e) { toast(e.message); }
+  }
+
+  function setConv(c) {
+    st.conv = c;
+    $('hAvatar').textContent = initials(c.name);
+    $('hName').textContent = c.name;
+    $('hPhone').textContent = '+' + c.wa_id;
+    const ch = $('hChannel'); ch.textContent = c.channel_name; ch.style.background = c.color;
+    $('hChannelPhone').textContent = c.display_phone ? '(' + c.display_phone + ')' : '';
+    $('hWindow').innerHTML = c.window_open ? '<span class="text-success"><i class="fa-solid fa-circle" style="font-size:.5rem"></i> 24h window open</span>' : '<span class="text-warning">24h window closed</span>';
+    $('statusSel').value = c.status;
+    const closed = c.status === 'closed';
+    $('followBtn').classList.toggle('d-none', closed || !CAP.reply); $('followBtn').classList.toggle('active', !!c.follow_up); $('followBtn').title = c.follow_up ? 'Flagged for follow-up' + (c.follow_up_reason ? ' — ' + c.follow_up_reason + '. Click to clear.' : '. Click to clear.') : 'Mark for follow-up';
+    $('followTxt').textContent = c.follow_up ? 'Clear follow-up' : 'Follow-up';
+    $('resolveBtn').classList.toggle('d-none', closed || !CAP.resolve); $('reopenBtn').classList.toggle('d-none', !closed || !CAP.resolve);
+    if ($('assignSel').options.length) $('assignSel').value = c.agent_id ?? '';
+    if ($('teamSel').options.length) $('teamSel').value = c.team_id ?? '';
+    $('windowBar').classList.toggle('d-none', c.window_open || !CAP.reply);
+    // Free text and attachments need the 24h window; internal notes never do.
+    $('text').disabled = !(CAP.note || (CAP.reply && c.window_open));
+    $('attachBtn').disabled = !c.window_open; $('sendBtn').disabled = !c.window_open;
+    $('text').placeholder = !CAP.reply ? 'Add an internal note (the customer never sees it)'
+      : c.window_open ? 'Type a message (Enter to send, Shift+Enter for new line)'
+      : 'Reply window closed — send a template, or add an internal note';
+  }
+
+  async function loadAgents() {
+    const r = await api('/api/agents?channel_id=' + st.conv.channel_id);
+    $('assignSel').innerHTML = '<option value="">Unassigned</option>' +
+      r.items.map(a => `<option value="${a.id}">${esc(a.name)}${a.id === ME ? ' (me)' : ''}</option>`).join('');
+    $('assignSel').value = st.conv.agent_id ?? '';
+    $('teamSel').innerHTML = '<option value="">No team</option>' + r.teams.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+    $('teamSel').value = st.conv.team_id ?? '';
+  }
+
+  function bubble(m, prev) {
+    let html = '';
+    const day = App.fmt.key(m.at);
+    if (!prev || App.fmt.key(prev.at) !== day) html += `<div class="day-sep">${esc(fmtDay(m.at))}</div>`;
+    if (m.internal) {
+      return html + `<div class="msg note" data-id="${m.id}"><div class="sender">${m.type === 'note' && m.sender ? esc(m.sender) + ' · ' : ''}internal note</div><div class="body">${linkify(m.body)}</div><div class="meta">${fmtTime(m.at)}</div></div>`;
+    }
+    let media = '';
+    if (m.media_url) {
+      const mt = m.media_mime || '';
+      if (m.type === 'image' || m.type === 'sticker') media = `<a href="${m.media_url}" target="_blank"><img class="media" src="${m.media_url}" alt="" loading="lazy"></a>`;
+      else if (m.type === 'video') media = `<video class="media" controls preload="metadata" src="${m.media_url}"></video>`;
+      else if (m.type === 'audio') media = `<audio controls preload="none" src="${m.media_url}" style="max-width:100%"></audio>`;
+      else {
+        // documents: file card; PDFs can also be previewed in the browser, everything else downloads
+        const ic = /pdf/.test(mt) ? 'fa-file-pdf' : /word/.test(mt) ? 'fa-file-word' : /sheet|excel/.test(mt) ? 'fa-file-excel' : /powerpoint|presentation/.test(mt) ? 'fa-file-powerpoint' : 'fa-file-lines';
+        const dl = m.media_url + '&download=1';
+        media = `<div class="file-card"><i class="fa-solid ${ic} file-ic"></i><div class="file-meta"><div class="file-name">${esc(m.filename || 'Document')}</div>
+          <div class="file-sub">${esc(fmtSize(m.media_size))}${m.media_size ? ' · ' : ''}${esc((mt.split('/')[1] || 'file').replace(/^vnd\..*\./, '').toUpperCase().slice(0, 12))}</div></div>
+          <div class="file-actions">${/pdf/.test(mt) ? `<a href="${m.media_url}" target="_blank" rel="noopener" title="Preview"><i class="fa-solid fa-eye"></i></a>` : ''}<a href="${dl}" title="Download"><i class="fa-solid fa-download"></i></a></div></div>`;
+      }
+    } else if (['image', 'video', 'audio', 'document', 'sticker'].includes(m.type)) {
+      media = `<div class="text-muted small"><i class="fa-solid fa-paperclip"></i> media unavailable</div>`;
+    }
+    const tick = m.dir === 'out' ? ` <span class="tick" data-tick="${m.id}">${tickHtml(m)}</span>` : '';
+    const label = m.auto ? '<div class="sender auto-tag"><i class="fa-solid fa-robot"></i> Automatic reply</div>'
+      : m.type === 'template' ? '<div class="sender">Template</div>' : (m.dir === 'out' && m.sender ? `<div class="sender">${esc(m.sender)}</div>` : '');
+    const body = m.body ? `<div class="body">${linkify(m.body)}</div>` : (media ? '' : '<div class="body text-muted fst-italic">Unsupported message type</div>');
+    const err = m.status === 'failed' && m.error ? `<div class="err" data-err="${m.id}">${esc(m.error)}</div>` : `<div class="err" data-err="${m.id}"></div>`;
+    return html + `<div class="msg ${m.dir === 'out' ? 'out' : ''}" data-id="${m.id}">${label}${media}${body}${err}<div class="meta">${fmtTime(m.at)}${tick}</div></div>`;
+  }
+  const fmtSize = n => !n ? '' : n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+  // a preview that cannot be loaded (expired media, refused file) degrades to a note instead of a broken icon
+  document.getElementById('msgs').addEventListener('error', e => {
+    const t = e.target; if (!['IMG', 'VIDEO', 'AUDIO'].includes(t.tagName)) return;
+    const n = document.createElement('div'); n.className = 'text-muted small'; n.innerHTML = '<i class="fa-solid fa-paperclip"></i> media unavailable';
+    (t.closest('a') || t).replaceWith(n);
+  }, true);
+  // Status indicators (WhatsApp style): clock = pending, ✓ sent, ✓✓ delivered, blue ✓✓ read, red ! failed.
+  const STATUS_LABEL = { pending: 'Pending', sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Failed' };
+  function tickHtml(m) {
+    const t = m.times || {}, at = k => t[k] ? ' · ' + fmtTime(t[k]) : '';
+    const label = (STATUS_LABEL[m.status] || '') + at(m.status);
+    const icon = {
+      pending: '<i class="fa-solid fa-clock"></i>', sent: '<i class="fa-solid fa-check"></i>',
+      delivered: '<i class="fa-solid fa-check-double"></i>', read: '<i class="fa-solid fa-check-double read"></i>',
+      failed: '<i class="fa-solid fa-circle-exclamation text-danger"></i>',
+    }[m.status];
+    return icon ? `<span title="${esc(label)}" aria-label="${esc(label)}">${icon}</span>${m.status === 'failed' ? ' <span class="st-word">Failed</span>' : ''}` : '';
+  }
+
+  let renderedMsgs = [];
+  function appendMessages(list, replace = false) {
+    const box = $('msgs'), nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    if (replace) renderedMsgs = [];
+    let html = '';
+    for (const m of list) {
+      if (box.querySelector(`[data-id="${m.id}"]`)) continue;
+      html += bubble(m, renderedMsgs[renderedMsgs.length - 1]);
+      renderedMsgs.push(m);
+      if (typeof m.id === 'string') st.lastNote = Math.max(st.lastNote, parseInt(m.id.slice(1), 10)); // internal note (own table)
+      else st.lastId = Math.max(st.lastId, m.id);
+    }
+    if (!html) return;
+    box.insertAdjacentHTML('beforeend', html);
+    if (replace || nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  $('msgs').addEventListener('click', async e => {
+    if (e.target.id !== 'olderBtn') return;
+    const first = renderedMsgs.find(m => typeof m.id === 'number'); if (!first) return;
+    try {
+      const r = await api(`/api/messages?conversation_id=${st.convId}&before_id=${first.id}`);
+      const box = $('msgs'), h = box.scrollHeight;
+      let html = ''; let prev = null;
+      for (const m of r.messages) { html += bubble(m, prev); prev = m; }
+      renderedMsgs = r.messages.concat(renderedMsgs);
+      e.target.insertAdjacentHTML('afterend', html);
+      if (!r.has_more) e.target.remove();
+      box.scrollTop = box.scrollHeight - h;
+    } catch (err) { toast(err.message); }
+  });
+
+  // poll the open thread: new messages + tick updates
+  async function pollThread() {
+    if (!st.convId || document.hidden) return;
+    const id = st.convId;
+    try {
+      const r = await api(`/api/messages?conversation_id=${id}&after_id=${st.lastId}&after_note_id=${st.lastNote}&mark_read=1`, { quiet: true });
+      if (id !== st.convId) return;
+      setConv(r.conversation); appendMessages(r.messages);
+      const s = await api(`/api/statuses?conversation_id=${id}`, { quiet: true });
+      for (const m of s.items) {
+        const t = document.querySelector(`[data-tick="${m.id}"]`); if (t) t.innerHTML = tickHtml(m);
+        const er = document.querySelector(`[data-err="${m.id}"]`); if (er) er.textContent = m.status === 'failed' ? (m.error || 'Failed') : '';
+      }
+    } catch (e) { /* transient */ }
+  }
+
+  // ---------- sending ----------
+  async function send() {
+    if (st.sending || !st.conv || !CAP.reply) return;
+    const text = $('text').value.trim();
+    if (!text && !st.file) return;
+    st.sending = true; $('sendBtn').disabled = true;
+    try {
+      let r;
+      if (st.file) {
+        const fd = new FormData();
+        fd.append('conversation_id', st.convId); fd.append('file', st.file); fd.append('caption', text);
+        r = await api('/api/send-media', { method: 'POST', body: fd });
+      } else {
+        r = await api('/api/send', { method: 'POST', json: { conversation_id: st.convId, text } });
+      }
+      $('text').value = ''; autosize(); st.file = null; clearAttach();
+      appendMessages([r.message]); loadList();
+    } catch (e) { toast(e.message); pollThread(); }
+    finally { st.sending = false; $('sendBtn').disabled = !(st.conv && st.conv.window_open); }
+  }
+  async function addNote() {
+    const text = $('text').value.trim(); if (!text || !st.conv) return;
+    try { await api('/api/note', { method: 'POST', json: { conversation_id: st.convId, text } }); $('text').value = ''; autosize(); pollThread(); }
+    catch (e) { toast(e.message); }
+  }
+  $('sendBtn').addEventListener('click', send);
+  $('noteBtn').addEventListener('click', addNote);
+  $('text').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (CAP.reply && st.conv?.window_open) send(); else if (CAP.note) addNote(); }
+  });
+  const autosize = () => { const t = $('text'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; };
+  $('text').addEventListener('input', autosize);
+
+  $('attachBtn').addEventListener('click', () => $('fileInput').click());
+  $('fileInput').addEventListener('change', e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    if (f.size > 16 * 1024 * 1024) return toast('File too large (max 16 MB)');
+    st.file = f; $('attachPreview').classList.remove('d-none');
+    $('attachPreview').innerHTML = `<i class="fa-solid fa-paperclip"></i> ${esc(f.name)} <a href="#" id="rmAttach" class="ms-2">remove</a> <span class="text-muted">— text below becomes the caption</span>`;
+  });
+  document.addEventListener('click', e => { if (e.target.id === 'rmAttach') { e.preventDefault(); st.file = null; clearAttach(); } });
+  function clearAttach() { $('attachPreview').classList.add('d-none'); $('attachPreview').innerHTML = ''; }
+
+  // ---------- assign / status ----------
+  $('assignSel').addEventListener('change', async e => {
+    try { await api('/api/assign', { method: 'POST', json: { conversation_id: st.convId, agent_id: e.target.value } }); pollThread(); loadList(); }
+    catch (err) { toast(err.message); }
+  });
+  $('teamSel').addEventListener('change', async e => {
+    try { await api('/api/assign', { method: 'POST', json: { conversation_id: st.convId, team_id: e.target.value } }); pollThread(); loadList(); }
+    catch (err) { toast(err.message); }
+  });
+  $('statusSel').addEventListener('change', async e => {
+    try { await api('/api/status', { method: 'POST', json: { conversation_id: st.convId, status: e.target.value } }); pollThread(); loadList(); }
+    catch (err) { toast(err.message); }
+  });
+  const setStatus = async status => {
+    try { await api('/api/status', { method: 'POST', json: { conversation_id: st.convId, status } }); await pollThread(); loadList(); }
+    catch (err) { toast(err.message); }
+  };
+  $('followBtn').addEventListener('click', async () => {
+    const on = !$('followBtn').classList.contains('active');
+    try { await api('/api/followup', { method: 'POST', json: { conversation_id: st.convId, on } }); await pollThread(); loadList(); }
+    catch (err) { toast(err.message); }
+  });
+  $('resolveBtn').addEventListener('click', () => setStatus('closed'));
+  $('reopenBtn').addEventListener('click', () => setStatus('open'));
+
+  // ---------- transfer ----------
+  const transferModal = new bootstrap.Modal($('transferModal'));
+  $('transferBtn').addEventListener('click', async () => {
+    if (!st.conv) return;
+    try {
+      const r = await api('/api/agents?channel_id=' + st.conv.channel_id);
+      const others = r.items.filter(a => a.id !== st.conv.agent_id);
+      $('transferAgent').innerHTML = others.length ? others.map(a => `<option value="${a.id}">${esc(a.name)}${a.id === ME ? ' (me)' : ''}</option>`).join('') : '<option value="">No other agent can access this number</option>';
+      $('transferGo').disabled = !others.length; $('transferNote').value = ''; transferModal.show();
+    } catch (e) { toast(e.message); }
+  });
+  $('transferGo').addEventListener('click', async () => {
+    const agent = $('transferAgent').value; if (!agent) return;
+    $('transferGo').disabled = true;
+    try {
+      await api('/api/assign', { method: 'POST', json: { conversation_id: st.convId, agent_id: agent, note: $('transferNote').value } });
+      transferModal.hide(); toast('Conversation transferred', 'success'); await pollThread(); loadList(); loadAgents();
+    } catch (e) { toast(e.message); } finally { $('transferGo').disabled = false; }
+  });
+
+  // ---------- emoji ----------
+  const EMOJI = '😀 😃 😄 😁 😆 😅 😂 🤣 😊 🙂 😉 😍 🥰 😘 😎 🤩 🥳 😇 🤗 🤔 😐 😴 😢 😭 😡 😱 🙏 👍 👎 👌 ✌️ 🤝 👏 🙌 💪 👋 ❤️ 💙 💚 💛 🔥 ⭐ ✨ 🎉 🎁 ✅ ❌ ⚠️ 💯 📞 📍 📦 🚚 💳 💰 🧾 📅 ⏰ 📄 📎 🔔 😷 🤞 👀 💬'.split(' ');
+  $('emojiPop').innerHTML = EMOJI.map(e => `<button type="button" class="emoji" data-e="${e}">${e}</button>`).join('');
+  $('emojiBtn').addEventListener('click', e => { e.stopPropagation(); $('emojiPop').classList.toggle('d-none'); });
+  $('emojiPop').addEventListener('click', e => {
+    const b = e.target.closest('.emoji'); if (!b) return;
+    const t = $('text'), s = t.selectionStart ?? t.value.length, en = t.selectionEnd ?? s;
+    t.value = t.value.slice(0, s) + b.dataset.e + t.value.slice(en);
+    t.focus(); t.selectionStart = t.selectionEnd = s + b.dataset.e.length; autosize();
+  });
+  document.addEventListener('click', e => { if (!e.target.closest('#emojiPop')) $('emojiPop').classList.add('d-none'); });
+  $('backBtn').addEventListener('click', () => root.classList.remove('chat-open'));
+
+  // ---------- templates ----------
+  const tplModal = new bootstrap.Modal($('tplModal'));
+  async function openTpl() {
+    try {
+      const r = await api('/api/templates?channel_id=' + st.conv.channel_id);
+      st.tpls = r.items;
+      $('tplSel').innerHTML = r.items.map(t => `<option value="${t.id}">${esc(t.name)} (${esc(t.language)})</option>`).join('');
+      $('tplEmpty').textContent = r.items.length ? '' : 'No approved templates for this number. Open Templates and press Sync.';
+      $('tplSend').disabled = !r.items.length;
+      renderTplParams(); tplModal.show();
+    } catch (e) { toast(e.message); }
+  }
+  function renderTplParams() {
+    const t = st.tpls.find(x => x.id == $('tplSel').value);
+    if (!t) { $('tplParams').innerHTML = ''; $('tplPreview').textContent = ''; return; }
+    let h = '';
+    for (let i = 1; i <= +t.param_count; i++) h += `<div class="mb-2"><label class="form-label small">Variable {{${i}}}</label><input class="form-control form-control-sm tpl-param" data-i="${i}"></div>`;
+    $('tplParams').innerHTML = h; previewTpl();
+  }
+  function previewTpl() {
+    const t = st.tpls.find(x => x.id == $('tplSel').value); if (!t) return;
+    const v = [...document.querySelectorAll('.tpl-param')].map(i => i.value);
+    $('tplPreview').textContent = t.body.replace(/\{\{(\d+)\}\}/g, (m, n) => v[n - 1] || m);
+  }
+  $('tplSel').addEventListener('change', renderTplParams);
+  $('tplParams').addEventListener('input', previewTpl);
+  $('tplBtn').addEventListener('click', openTpl); $('tplBtn2').addEventListener('click', openTpl);
+  $('tplSend').addEventListener('click', async () => {
+    const params = [...document.querySelectorAll('.tpl-param')].map(i => i.value);
+    $('tplSend').disabled = true;
+    try {
+      const r = await api('/api/send-template', { method: 'POST', json: { conversation_id: st.convId, template_id: +$('tplSel').value, params } });
+      tplModal.hide(); appendMessages([r.message]); loadList();
+    } catch (e) { toast(e.message); } finally { $('tplSend').disabled = false; }
+  });
+
+  // ---------- boot ----------
+  syncFilterButtons();
+  // Live updates go through App.realtime (polling now; swappable for WebSockets, see app.js).
+  App.realtime.watch('inbox', { interval: App.refresh(1.7), fetch: loadList, onData: () => {} });
+  App.realtime.watch('thread', { interval: App.refresh(1), fetch: pollThread, onData: () => {} });
+  if (+root.dataset.open) openConv(+root.dataset.open);
+})();

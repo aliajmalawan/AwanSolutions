@@ -1,0 +1,102 @@
+<?php
+use App\Controllers\{AuthController, DashboardController, ChatController, ContactController, ChannelController, AgentController, TemplateController,
+    ReportController, AutomationController, LogController, SystemController, ApiController};
+use App\Middleware\{AuthMiddleware, PermissionMiddleware};
+
+$auth = [AuthMiddleware::class];
+/** Signed in AND holding the permission(s) (any-of when separated by "|"). See App\Models\Permissions. */
+$perm = fn(string $p) => [AuthMiddleware::class, [PermissionMiddleware::class, $p]];
+
+// [method, path, [Controller, action], middleware[]]
+return [
+    // public: sign-in and first-run setup (setup only works while no Super Admin exists)
+    ['GET',  '/login',  [AuthController::class, 'index']],
+    ['POST', '/login',  [AuthController::class, 'login']],
+    ['GET',  '/setup',  [AuthController::class, 'setupForm']],
+    ['POST', '/setup',  [AuthController::class, 'setupSave']],
+    ['POST', '/logout', [AuthController::class, 'logout']],
+
+    // my account
+    ['GET',  '/settings',          [AuthController::class, 'settings'], $auth],
+    ['POST', '/settings/password', [AuthController::class, 'password'], $auth],
+
+    ['GET',  '/', [DashboardController::class, 'index'], $auth],
+
+    // WhatsApp numbers
+    ['GET',  '/channels',           [ChannelController::class, 'index'],     $perm('channels.view')],
+    ['POST', '/channels',           [ChannelController::class, 'store'],     $perm('credentials.manage')],
+    ['POST', '/channels/update',    [ChannelController::class, 'update'],    $perm('channels.manage')],
+    ['POST', '/channels/delete',    [ChannelController::class, 'delete'],    $perm('credentials.manage')],
+    ['POST', '/channels/subscribe', [ChannelController::class, 'subscribe'], $perm('channels.manage')],
+    ['POST', '/channels/subscribe-all', [ChannelController::class, 'subscribeAll'], $perm('channels.manage')],
+    ['POST', '/channels/test',      [ChannelController::class, 'test'],      $perm('channels.manage')],
+    ['POST', '/channels/validate',  [ChannelController::class, 'validateCredentials'], $perm('credentials.manage')],
+    ['POST', '/channels/default',   [ChannelController::class, 'makeDefault'], $perm('channels.manage')],
+
+    // users, teams, roles
+    ['GET',  '/agents',        [AgentController::class, 'index'],      $perm('users.manage|teams.manage|permissions.manage')],
+    ['POST', '/agents',        [AgentController::class, 'store'],      $perm('users.manage')],
+    ['POST', '/agents/update', [AgentController::class, 'update'],     $perm('users.manage')],
+    ['POST', '/agents/toggle', [AgentController::class, 'toggle'],     $perm('users.manage')],
+    ['POST', '/agents/delete', [AgentController::class, 'delete'],     $perm('users.manage')],
+    ['POST', '/teams',         [AgentController::class, 'teamStore'],  $perm('teams.manage')],
+    ['POST', '/teams/update',  [AgentController::class, 'teamUpdate'], $perm('teams.manage')],
+    ['POST', '/teams/delete',  [AgentController::class, 'teamDelete'], $perm('teams.manage')],
+    ['POST', '/roles',         [AgentController::class, 'rolesSave'],  $perm('permissions.manage')],
+    ['POST', '/roles/reset',   [AgentController::class, 'rolesReset'], $perm('permissions.manage')],
+
+    // reports
+    ['GET',  '/reports', [ReportController::class, 'index'], $perm('reports.view')],
+
+    // automation
+    ['GET',  '/automation',              [AutomationController::class, 'index'],      $perm('automation.manage')],
+    ['POST', '/automation',              [AutomationController::class, 'save'],       $perm('automation.manage')],
+    ['POST', '/automation/rules',        [AutomationController::class, 'ruleStore'],  $perm('automation.manage')],
+    ['POST', '/automation/rules/toggle', [AutomationController::class, 'ruleToggle'], $perm('automation.manage')],
+    ['POST', '/automation/rules/delete', [AutomationController::class, 'ruleDelete'], $perm('automation.manage')],
+
+    // logs + system
+    ['GET',  '/logs/api',            [LogController::class, 'api'],            $perm('logs.view')],
+    ['GET',  '/logs/webhooks',       [LogController::class, 'webhooks'],       $perm('logs.view')],
+    ['POST', '/logs/webhooks/retry', [LogController::class, 'retryWebhook'],   $perm('system.manage')],
+    ['GET',  '/logs/audit',          [LogController::class, 'audit'],          $perm('logs.view')],
+    ['GET',  '/system',              [SystemController::class, 'index'],       $perm('system.manage')],
+    ['GET',  '/branding/logo',       [SystemController::class, 'logo']],
+    ['POST', '/system',              [SystemController::class, 'save'],        $perm('system.manage')],
+    ['POST', '/system/retry-failed', [SystemController::class, 'retryFailed'], $perm('system.manage')],
+
+    // top bar API (every result is scoped to what the user may see)
+    ['GET',  '/api/search',         [ApiController::class, 'search'],        $auth],
+    ['GET',  '/api/notifications',  [ApiController::class, 'notifications'], $auth],
+    ['POST', '/api/presence',       [ApiController::class, 'presence'],      $auth],
+    ['POST', '/api/active-channel', [ApiController::class, 'activeChannel'], $auth],
+
+    // inbox
+    ['GET',  '/inbox',             [ChatController::class, 'index'],        $auth],
+    ['GET',  '/api/conversations', [ChatController::class, 'conversations'], $auth],
+    ['GET',  '/api/unread',        [ChatController::class, 'unread'],        $auth],
+    ['GET',  '/api/messages',      [ChatController::class, 'messages'],      $auth],
+    ['GET',  '/api/statuses',      [ChatController::class, 'statuses'],      $auth],
+    ['GET',  '/api/templates',     [ChatController::class, 'templates'],     $perm('conversations.reply')],
+    ['GET',  '/api/agents',        [ChatController::class, 'agents'],        $perm('conversations.assign')],
+    ['POST', '/api/send',          [ChatController::class, 'send'],          $perm('conversations.reply')],
+    ['POST', '/api/send-media',    [ChatController::class, 'sendMedia'],     $perm('conversations.attach')],
+    ['POST', '/api/send-template', [ChatController::class, 'sendTemplate'],  $perm('conversations.reply')],
+    ['POST', '/api/start',         [ChatController::class, 'start'],         $perm('conversations.reply')],
+    ['POST', '/api/note',          [ChatController::class, 'note'],          $perm('conversations.note')],
+    ['POST', '/api/assign',        [ChatController::class, 'assign'],        $perm('conversations.assign')],
+    ['POST', '/api/status',        [ChatController::class, 'setStatus'],     $perm('conversations.resolve')],
+    ['POST', '/api/followup',      [ChatController::class, 'setFollowUp'],   $perm('conversations.reply')],
+    ['GET',  '/media',             [ChatController::class, 'media'],         $auth],
+
+    // contacts
+    ['GET',  '/contacts',          [ContactController::class, 'index'],   $auth],
+    ['GET',  '/contacts/view',     [ContactController::class, 'show'],    $auth],
+    ['POST', '/contacts',          [ContactController::class, 'store'],   $perm('contacts.edit')],
+    ['POST', '/contacts/update',   [ContactController::class, 'update'],  $perm('contacts.edit')],
+    ['POST', '/contacts/message',  [ContactController::class, 'message'], $perm('conversations.reply')],
+
+    // templates
+    ['GET',  '/templates',      [TemplateController::class, 'index'], $auth],
+    ['POST', '/templates/sync', [TemplateController::class, 'sync'],  $perm('templates.manage')],
+];

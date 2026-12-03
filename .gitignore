@@ -1,0 +1,11 @@
+# secrets and runtime data — never commit these
+.env
+.env.*
+!.env.example
+/vendor/
+/storage/media/*
+/storage/logs/*
+!/storage/media/.htaccess
+!/storage/logs/.gitkeep
+*.log
+*.lock

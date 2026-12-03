@@ -1,0 +1,244 @@
+<?php
+namespace App\Controllers;
+
+use App\Models\Channel;
+use App\Services\AuditService;
+
+/**
+ * WhatsApp channel (number) management.
+ * Credentials are write-only: the access token is never sent back to the browser, only a masked hint.
+ */
+class ChannelController
+{
+    public function index(): void
+    {
+        $list = Channel::all(allowed_channel_ids());
+        $cfg = require __DIR__ . '/../../config/whatsapp.php';
+        view('channels/index', [
+            'title' => 'WhatsApp Channels', 'active' => 'channels',
+            'channels' => $list,
+            'wabas' => Channel::wabaGroups(allowed_channel_ids()),
+            'webhookUrl' => public_url('/webhooks/whatsapp.php'),
+            'verifyToken' => env('WEBHOOK_VERIFY_TOKEN', ''),
+            'appCfg' => [
+                'graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'),
+                'secret' => $cfg['app_secret'] !== '',
+                'verify' => $cfg['verify_token'] !== '',
+                'appId' => $cfg['app_id'] !== '',
+            ],
+        ]);
+    }
+
+    // ---- create / edit / delete ----------------------------------------------------
+    public function store(): void
+    {
+        $d = $this->payload(true);
+        if (!$d) redirect('/channels');
+        try {
+            $id = Channel::create($d);
+            AuditService::log('channel.create', 'channel', $id, "{$d['name']} (phone_number_id {$d['phone_number_id']}, waba {$d['waba_id']})");
+            flash('success', "Channel “{$d['name']}” connected and verified.");
+        } catch (\Throwable $e) {
+            flash('danger', $e instanceof \PDOException && $e->getCode() == 23000
+                ? 'That Phone Number ID is already connected.' : 'Could not connect: ' . $e->getMessage());
+        }
+        redirect('/channels');
+    }
+
+    public function update(): void
+    {
+        $id = (int)input('id');
+        $this->mine($id);
+        $d = $this->payload(can('credentials.manage'));
+        if (!$d) redirect('/channels');
+        $d['status'] = input('status') === 'inactive' ? 'inactive' : 'active';
+        try {
+            Channel::update($id, $d);
+            AuditService::log('channel.update', 'channel', $id, "{$d['name']}, {$d['status']}" . (($d['access_token'] ?? '') !== '' ? ', token replaced' : ''));
+            flash('success', 'Channel updated.');
+        } catch (\Throwable $e) {
+            flash('danger', $e instanceof \PDOException && $e->getCode() == 23000
+                ? 'That Phone Number ID is already used by another channel.' : 'Could not update: ' . $e->getMessage());
+        }
+        redirect('/channels');
+    }
+
+    public function delete(): void
+    {
+        $id = (int)input('id');
+        $this->mine($id);
+        if (Channel::countConversations($id) > 0) {
+            flash('warning', 'This channel has conversations. Set it to inactive instead of deleting it.');
+        } else {
+            Channel::delete($id);
+            AuditService::log('channel.delete', 'channel', $id);
+            flash('success', 'Channel removed.');
+        }
+        redirect('/channels');
+    }
+
+    public function makeDefault(): void
+    {
+        $id = (int)input('id');
+        $this->mine($id);
+        if (Channel::setDefault($id)) {
+            AuditService::log('channel.default', 'channel', $id);
+            flash('success', 'Default channel updated.');
+        } else {
+            flash('danger', 'Only an active channel can be the default.');
+        }
+        redirect('/channels');
+    }
+
+    // ---- connection tests (JSON) ----------------------------------------------------
+    /** Test connection: verifies token + Phone Number ID, the WABA association, and the webhook subscription. */
+    public function test(): void
+    {
+        $id = (int)input('id');
+        $ch = $this->mine($id);
+        $res = ['ok' => true, 'api' => null, 'webhook' => null];
+        try {
+            $svc = Channel::service($ch);
+            $chk = $svc->testConnection();
+            if ($chk['waba_match'] === false) {
+                throw new \RuntimeException("This Phone Number ID is not listed under WABA {$ch['waba_id']}.");
+            }
+            $plain = \App\Services\EncryptionService::decrypt($ch['access_token']);
+            Channel::recordApiCheck($id, $chk, null, $plain ? substr($plain, -4) : null);
+            $res['api'] = 'Connected · ' . ($chk['phone']['display_phone_number'] ?? '') . ' · ' . ($chk['phone']['verified_name'] ?? 'name pending')
+                . ($chk['phone']['quality_rating'] ?? null ? ' · quality ' . $chk['phone']['quality_rating'] : '')
+                . ($chk['waba_name'] ? ' · WABA “' . $chk['waba_name'] . '”' : '');
+            if ($chk['warning']) $res['warning'] = $chk['warning'];
+            if ($ch['waba_id']) {
+                try {
+                    $sub = $svc->isSubscribed();
+                    Channel::recordWebhookCheck($ch['waba_id'], $sub ? 'subscribed' : 'not_subscribed');
+                    $res['webhook'] = $sub ? 'Webhook subscribed' : 'App is NOT subscribed to this WABA — use Subscribe';
+                } catch (\Throwable $e) {
+                    Channel::recordWebhookCheck($ch['waba_id'], 'error', $e->getMessage());
+                    $res['webhook'] = 'Could not read subscription: ' . $e->getMessage();
+                }
+            } else {
+                $res['webhook'] = 'No WABA ID set, so the webhook subscription cannot be checked';
+            }
+        } catch (\Throwable $e) {
+            Channel::recordApiCheck($id, null, $e->getMessage());
+            $res = ['ok' => false, 'error' => $e->getMessage()];
+        }
+        AuditService::log('channel.test', 'channel', $id, $res['ok'] ? 'ok' : 'failed');
+        json_out($res, 200);
+    }
+
+    /** Validate credentials typed into the form WITHOUT saving them. A blank token on an existing channel uses the stored one. */
+    public function validateCredentials(): void
+    {
+        $pnid = preg_replace('/\D/', '', (string)input('phone_number_id'));
+        $waba = preg_replace('/\D/', '', (string)input('waba_id')) ?: null;
+        $token = trim((string)input('access_token'));
+        $id = (int)input('id');
+        if ($token === '' && $id) {
+            $row = Channel::find($id);
+            $token = $row ? (string)\App\Services\EncryptionService::decrypt($row['access_token']) : '';
+        }
+        if ($pnid === '' || $token === '') json_out(['ok' => false, 'error' => 'Phone Number ID and access token are required to validate.'], 422);
+
+        $dup = db()->prepare('SELECT channel_name FROM whatsapp_channels WHERE phone_number_id=? AND id<>?');
+        $dup->execute([$pnid, $id]);
+        if ($name = $dup->fetchColumn()) json_out(['ok' => false, 'error' => "That Phone Number ID is already connected as “{$name}”."], 422);
+
+        try {
+            $chk = \App\Services\WhatsAppService::validate($pnid, $waba, $token);
+        } catch (\Throwable $e) {
+            json_out(['ok' => false, 'error' => $e->getMessage()], 200);
+        }
+        $msg = 'Valid · ' . ($chk['phone']['display_phone_number'] ?? '') . ' · ' . ($chk['phone']['verified_name'] ?? 'name pending');
+        if ($chk['waba_match'] === false) json_out(['ok' => false, 'error' => 'Credentials are valid, but this number is NOT part of that WABA.'], 200);
+        if ($chk['waba_match'] === true) $msg .= ' · belongs to WABA' . ($chk['waba_name'] ? ' “' . $chk['waba_name'] . '”' : '');
+        json_out(['ok' => true, 'message' => $msg, 'warning' => $chk['warning']]);
+    }
+
+    // ---- webhook subscription ---------------------------------------------------------
+    /** Subscribe the app to ONE WABA (all numbers under it share the subscription). Never touches the app-level callback URL. */
+    public function subscribe(): void
+    {
+        $waba = preg_replace('/\D/', '', (string)input('waba_id'));
+        if ($waba === '' && ($id = (int)input('id'))) $waba = (string)($this->mine($id)['waba_id'] ?? '');
+        if ($waba === '' || !$this->wabaVisible($waba)) { flash('danger', 'This channel has no WABA ID.'); redirect('/channels'); }
+        flash(...$this->subscribeWaba($waba));
+        redirect('/channels');
+    }
+
+    /** Subscribe every distinct WABA once, however many numbers share it. */
+    public function subscribeAll(): void
+    {
+        $groups = Channel::wabaGroups(allowed_channel_ids());
+        if (!$groups) { flash('warning', 'No channel has a WABA ID yet.'); redirect('/channels'); }
+        $ok = 0; $bad = [];
+        foreach ($groups as $g) {
+            [$type, $msg] = $this->subscribeWaba($g['waba_id']);
+            if ($type === 'success') $ok++; else $bad[] = $g['waba_id'] . ': ' . $msg;
+        }
+        flash($bad ? 'warning' : 'success', "$ok of " . count($groups) . ' WABA(s) subscribed.' . ($bad ? ' ' . implode(' | ', $bad) : ''));
+        redirect('/channels');
+    }
+
+    /** @return array{0:string,1:string} flash type + message */
+    private function subscribeWaba(string $waba): array
+    {
+        try {
+            $svc = Channel::serviceForWaba($waba);
+            $svc->subscribeWabaWebhook();
+            $sub = $svc->isSubscribed();
+            Channel::recordWebhookCheck($waba, $sub ? 'subscribed' : 'not_subscribed');
+            AuditService::log('channel.subscribe', 'waba', null, "waba $waba");
+            return $sub ? ['success', "App subscribed to WABA $waba."] : ['warning', "Meta accepted the request but the subscription is not visible yet for WABA $waba."];
+        } catch (\Throwable $e) {
+            Channel::recordWebhookCheck($waba, 'error', $e->getMessage());
+            return ['danger', 'Subscription failed: ' . $e->getMessage()];
+        }
+    }
+
+    // ---- helpers ---------------------------------------------------------------------------
+    private function mine(int $id): array
+    {
+        $ch = Channel::find($id);
+        $allowed = allowed_channel_ids();
+        if (!$ch || ($allowed !== null && !in_array($id, $allowed, true))) {
+            if (is_ajax()) json_out(['ok' => false, 'error' => 'Channel not found'], 404);
+            abort(404);
+        }
+        return $ch;
+    }
+
+    private function wabaVisible(string $waba): bool
+    {
+        foreach (Channel::wabaGroups(allowed_channel_ids()) as $g) if ($g['waba_id'] === $waba) return true;
+        return false;
+    }
+
+    /** @param bool $withCredentials include phone_number_id / waba / token (the caller must hold credentials.manage) */
+    private function payload(bool $withCredentials): ?array
+    {
+        $d = [
+            'name' => trim((string)input('name')),
+            'business_name' => mb_substr(trim((string)input('business_name')), 0, 150),
+            'description' => mb_substr(trim((string)input('description')), 0, 500),
+            'color' => preg_match('/^#[0-9a-f]{6}$/i', (string)input('color')) ? input('color') : '#25D366',
+        ];
+        if ($d['name'] === '' || mb_strlen($d['name']) > 100) {
+            flash('danger', 'Channel name is required (max 100 characters).');
+            return null;
+        }
+        if ($withCredentials) {
+            $d += [
+                'phone_number_id' => preg_replace('/\D/', '', (string)input('phone_number_id')),
+                'waba_id' => preg_replace('/\D/', '', (string)input('waba_id')),
+                'meta_business_id' => preg_replace('/\D/', '', (string)input('meta_business_id')),
+                'access_token' => trim((string)input('access_token')),
+            ];
+            if ($d['phone_number_id'] === '') { flash('danger', 'Phone Number ID is required.'); return null; }
+            if (!input('id') && $d['access_token'] === '') { flash('danger', 'Access token is required.'); return null; }
+        }
+        return $d;
+    }
+}

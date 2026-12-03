@@ -1,0 +1,44 @@
+<?php
+/**
+ * Database-backed queue worker (no Redis needed) — processes stored WhatsApp webhook events and runs time-based automation.
+ *
+ *   php cron/process_webhooks.php                 normal run; schedule every minute (cPanel: * * * * * /usr/local/bin/php /home/USER/app/cron/process_webhooks.php)
+ *   php cron/process_webhooks.php --retry         first put FAILED events back in line (after fixing a token/bug)
+ *   php cron/process_webhooks.php --limit=500     max events per run (default 200)
+ *
+ * Safety: command line only; a lock file stops two runs from overlapping; every event is claimed atomically in the database
+ * (so even parallel workers never process one event twice); temporary failures are retried with growing delays; permanent
+ * failures are kept with their error message (Logs → Webhooks) and can be retried from there.
+ * Exit code: 0 = ok, 1 = failed to run, 2 = another run still in progress.
+ */
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+require __DIR__ . '/../app/bootstrap.php';
+
+$opts = $argv ?? [];
+$limit = 200;
+foreach ($opts as $a) if (preg_match('/^--limit=(\d{1,4})$/', $a, $m)) $limit = max(1, (int)$m[1]);
+
+$dir = __DIR__ . '/../storage/logs';
+if (!is_dir($dir)) @mkdir($dir, 0775, true);
+$lock = @fopen($dir . '/process_webhooks.lock', 'c');
+if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { echo "another run is still in progress — skipping\n"; exit(2); }
+
+$started = microtime(true);
+try {
+    $svc = new App\Services\WebhookService();
+    if (in_array('--retry', $opts, true)) echo 'requeued ' . $svc->retryFailed() . " failed event(s)\n";
+    $done = $svc->processPending($limit);
+    $c = App\Services\WebhookService::counts();
+    echo "processed $done event(s); still waiting/retrying: {$c['pending']}; failed: {$c['failed']}\n";
+    $flagged = App\Services\AutomationService::runScheduled();
+    if ($flagged) echo "flagged $flagged conversation(s) for follow-up\n";
+    @file_put_contents($dir . '/cron_last.txt', (string)time()); // shown on System Settings
+    $code = 0;
+} catch (Throwable $e) {
+    log_error('process_webhooks worker failed: ' . $e->getMessage());
+    fwrite(STDERR, 'worker error: ' . $e->getMessage() . "\n");
+    $code = 1;
+}
+printf("done in %.2fs\n", microtime(true) - $started);
+flock($lock, LOCK_UN); fclose($lock);
+exit($code);

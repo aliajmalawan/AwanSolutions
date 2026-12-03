@@ -1,0 +1,70 @@
+<?php
+namespace App\Models;
+
+/** Key/value settings stored in the `settings` table (cached per request). */
+class Setting
+{
+    private static ?array $cache = null;
+
+    /** Selectable formats (PHP date() syntax, shown with an example) */
+    public const DATE_FORMATS = ['d M Y' => '03 Dec 2026', 'd/m/Y' => '03/12/2026', 'm/d/Y' => '12/03/2026', 'Y-m-d' => '2026-12-03', 'd-m-Y' => '03-12-2026'];
+    public const TIME_FORMATS = ['H:i' => '24-hour (14:30)', 'h:i A' => '12-hour (2:30 PM)'];
+    /** WhatsApp Cloud API maximum per media kind, in MB: the upload limits can be lowered but never raised past these. */
+    public const UPLOAD_MAX_MB = ['image' => 5, 'sticker' => 1, 'audio' => 16, 'video' => 16, 'document' => 100];
+
+    public const DEFAULTS = [
+        'company_name' => 'Awan Solutions',
+        'company_logo' => '',          // file name in storage/branding (managed by BrandingService)
+        'timezone' => 'Asia/Karachi',
+        'date_format' => 'd M Y',
+        'time_format' => 'H:i',
+        'refresh_interval' => '3',     // seconds between inbox refreshes (open chat; list/badges refresh a little slower)
+        'upload_limit_image' => '5', 'upload_limit_sticker' => '1', 'upload_limit_audio' => '16', 'upload_limit_video' => '16', 'upload_limit_document' => '100', // MB
+        'notify_sound' => '1',         // allow a sound when a new message arrives (each user can mute it for themselves)
+        'notify_desktop' => '0',       // allow browser desktop alerts (each user opts in)
+        'notify_title_count' => '1',   // show the unread count in the browser tab title
+        'support_email' => '',
+        'auto_close_days' => '0',      // 0 = never auto-close inactive conversations
+        'log_retention_days' => '90',
+        // automation
+        'auto_welcome_enabled' => '0',
+        'auto_welcome_text' => 'Hello! Thanks for contacting Awan Solutions. An agent will be with you shortly.',
+        'auto_away_enabled' => '0',
+        'auto_away_text' => 'Thanks for your message. We are currently closed and will reply when we are back.',
+        'hours_start' => '09:00',
+        'hours_end' => '18:00',
+        'hours_days' => '1,2,3,4,5',   // ISO weekdays, 1 = Monday
+        'automation_enabled' => '1',   // master switch: off = no automatic replies, assignment or follow-up marking at all
+        'auto_followup_hours' => '0',  // 0 = off; otherwise flag chats whose customer has waited this long without a human reply
+        'auto_assign_enabled' => '0',  // round-robin to online agents
+        'agent_see_unassigned' => '0', // agents may also see unassigned chats on their numbers
+    ];
+
+    private static function load(): array
+    {
+        if (self::$cache === null) {
+            self::$cache = self::DEFAULTS;
+            try {
+                foreach (db()->query('SELECT skey,svalue FROM settings') as $r) self::$cache[$r['skey']] = (string)$r['svalue'];
+            } catch (\Throwable $e) { /* table missing before migration */ }
+        }
+        return self::$cache;
+    }
+
+    public static function get(string $key, ?string $default = null): string
+    {
+        return self::load()[$key] ?? $default ?? '';
+    }
+
+    public static function all(): array { return self::load(); }
+
+    public static function set(array $pairs): void
+    {
+        $st = db()->prepare('INSERT INTO settings (skey,svalue) VALUES (?,?) ON DUPLICATE KEY UPDATE svalue=VALUES(svalue)');
+        foreach ($pairs as $k => $v) {
+            if (!array_key_exists($k, self::DEFAULTS)) continue; // ignore unknown keys
+            $st->execute([$k, (string)$v]);
+        }
+        self::$cache = null;
+    }
+}

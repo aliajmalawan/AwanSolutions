@@ -1,0 +1,49 @@
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  email VARCHAR(150) NOT NULL UNIQUE,
+  password VARCHAR(255) NOT NULL,
+  role ENUM('admin','agent') NOT NULL DEFAULT 'agent',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS channels (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  phone_number_id VARCHAR(50) NOT NULL,
+  access_token TEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS contacts (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  wa_id VARCHAR(30) NOT NULL UNIQUE,
+  name VARCHAR(150),
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS conversations (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  channel_id INT NOT NULL,
+  contact_id INT NOT NULL,
+  agent_id INT NULL,
+  status ENUM('open','closed') DEFAULT 'open',
+  last_message_at TIMESTAMP NULL,
+  FOREIGN KEY (channel_id) REFERENCES channels(id),
+  FOREIGN KEY (contact_id) REFERENCES contacts(id)
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  conversation_id INT NOT NULL,
+  wa_message_id VARCHAR(100) UNIQUE,
+  direction ENUM('in','out') NOT NULL,
+  type VARCHAR(20) DEFAULT 'text',
+  body TEXT,
+  media_path VARCHAR(255),
+  status VARCHAR(20),
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (conversation_id) REFERENCES conversations(id)
+);
+CREATE TABLE IF NOT EXISTS templates (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  language VARCHAR(10) DEFAULT 'en_US',
+  body TEXT NOT NULL
+);
