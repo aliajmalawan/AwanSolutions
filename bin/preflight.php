@@ -39,6 +39,7 @@ $k = (string)env('APP_KEY', '');
 env('META_APP_SECRET') ? $out('ok', 'META_APP_SECRET set') : $out('warn', 'META_APP_SECRET', 'not set — every webhook will be rejected until it is (Meta App → Settings → Basic)');
 env('WEBHOOK_VERIFY_TOKEN') ? $out('ok', 'WEBHOOK_VERIFY_TOKEN set') : $out('warn', 'WEBHOOK_VERIFY_TOKEN', 'not set — Meta cannot verify the callback URL');
 env('APP_DEBUG', 'false') === 'true' ? $out('warn', 'APP_DEBUG', 'is on — turn it off in production') : $out('ok', 'APP_DEBUG off');
+env('APP_ENV') === 'testing' ? $out('fail', 'APP_ENV=testing', 'test mode must never be on in production — remove APP_ENV from .env') : $out('ok', 'APP_ENV not in test mode');
 https_required() ? $out('ok', 'HTTPS enforced') : $out('warn', 'HTTPS not enforced', 'set FORCE_HTTPS=true (automatic when APP_URL is https://)');
 
 $head('Database');

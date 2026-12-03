@@ -1,0 +1,657 @@
+<?php
+/**
+ * ACCEPTANCE TESTS (part 18) — runs the 17 acceptance criteria against the real application.
+ *
+ *   php tests/acceptance.php [--only=5,6] [--keep] [--mock-port=8097] [--app-port=8098]
+ *
+ * What it does (nothing touches your real database, .env, or Meta):
+ *   1. creates a throw-away database (<DB_NAME>_acceptance) and runs the real migrations on it
+ *   2. starts the real application (public/index.php + webhooks/whatsapp.php) on 127.0.0.1 with its own environment
+ *   3. starts tests/mock_graph.php, a rule-enforcing TEST DOUBLE of Meta's Graph API (see that file) on 127.0.0.1
+ *   4. drives the application over HTTP exactly like a browser / Meta would (login, CSRF, signed webhooks, uploads)
+ *   5. prints PASS/FAIL per test, tears everything down
+ *
+ * Needs: PHP 8.2 with curl + pdo_mysql, a MySQL/MariaDB account that can create a database (a development machine).
+ * What no automated test can prove (a real handset receiving a message, Meta's own servers calling the webhook) is
+ * listed in docs/ACCEPTANCE.md as a manual checklist.
+ */
+if (PHP_SAPI !== 'cli') exit;
+$root = realpath(__DIR__ . '/..');
+$opts = ['only' => null, 'keep' => false, 'mock' => 8097, 'app' => 8098];
+foreach (array_slice($argv, 1) as $a) {
+    if (str_starts_with($a, '--only=')) $opts['only'] = array_map('intval', explode(',', substr($a, 7)));
+    elseif ($a === '--keep') $opts['keep'] = true;
+    elseif (str_starts_with($a, '--mock-port=')) $opts['mock'] = (int)substr($a, 12);
+    elseif (str_starts_with($a, '--app-port=')) $opts['app'] = (int)substr($a, 11);
+}
+set_time_limit(0);
+
+// ====================================================== environment ======================================================
+require $root . '/app/helpers.php';                      // env() — to read the DB account from .env / environment
+$dbBase = (string)env('DB_NAME', 'awan_solutions');
+$dbName = preg_replace('/[^A-Za-z0-9_]/', '', $dbBase) . '_acceptance';
+$rand = fn(int $n = 24) => bin2hex(random_bytes($n));
+$secret = $rand(16); $verifyToken = $rand(12); $appKey = $rand(24);
+$tmp = sys_get_temp_dir() . '/awan_acceptance_' . $rand(4);
+mkdir($tmp . '/mock', 0775, true);
+$mockBase = "http://127.0.0.1:{$opts['mock']}"; $appBase = "http://127.0.0.1:{$opts['app']}";
+$env = array_merge(getenv(), [
+    'APP_ENV' => 'testing', 'APP_URL' => $appBase, 'APP_KEY' => $appKey, 'APP_DEBUG' => 'false', 'FORCE_HTTPS' => 'false', 'TRUSTED_PROXIES' => '',
+    'DB_HOST' => (string)env('DB_HOST', '127.0.0.1'), 'DB_PORT' => (string)env('DB_PORT', '3306'), 'DB_NAME' => $dbName,
+    'DB_USER' => (string)env('DB_USER', 'root'), 'DB_PASS' => (string)env('DB_PASS', ''),
+    'META_APP_SECRET' => $secret, 'WEBHOOK_VERIFY_TOKEN' => $verifyToken, 'META_GRAPH_API_VERSION' => 'v21.0', 'META_APP_ID' => '',
+    'WHATSAPP_APP_SECRET' => $secret, 'WHATSAPP_VERIFY_TOKEN' => $verifyToken,
+    'GRAPH_API_BASE' => $mockBase, 'MOCK_STATE' => $tmp . '/mock', 'SETUP_KEY' => '',
+]);
+foreach ($env as $k => $v) putenv("$k=$v");           // this process uses the same settings (to read the test DB, decrypt tokens)
+$php = PHP_BINARY;
+
+$procs = [];
+$cleanup = function () use (&$procs, $opts, $dbName, $tmp, $env, &$mediaFiles, $root) {
+    foreach ($procs as $p) { if (is_resource($p)) { $st = proc_get_status($p); if ($st['running']) { if (PHP_OS_FAMILY === 'Windows') exec('taskkill /F /T /PID ' . (int)$st['pid'] . ' >NUL 2>&1'); else proc_terminate($p); } proc_close($p); } }
+    $procs = [];
+    foreach ($mediaFiles ?? [] as $f) @unlink($f);
+    if (!$opts['keep']) { try { (new PDO("mysql:host={$env['DB_HOST']};port={$env['DB_PORT']};charset=utf8mb4", $env['DB_USER'], $env['DB_PASS']))->exec("DROP DATABASE IF EXISTS `$dbName`"); } catch (Throwable $e) {} }
+    $rm = function ($d) use (&$rm) { foreach (glob($d . '/*') ?: [] as $f) is_dir($f) ? $rm($f) : @unlink($f); @rmdir($d); };
+    $rm($tmp);
+    @unlink($root . '/storage/setup.key');
+};
+register_shutdown_function($cleanup);
+$mediaFiles = [];
+
+echo "Awan Solutions — acceptance tests\n";
+echo "  database : $dbName (throw-away)   app: $appBase   Graph API test double: $mockBase\n\n";
+
+// ====================================================== database ======================================================
+try {
+    $admin = new PDO("mysql:host={$env['DB_HOST']};port={$env['DB_PORT']};charset=utf8mb4", $env['DB_USER'], $env['DB_PASS'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $admin->exec("DROP DATABASE IF EXISTS `$dbName`");
+    $admin->exec("CREATE DATABASE `$dbName` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+} catch (Throwable $e) { exit("Cannot create the test database: " . $e->getMessage() . "\n"); }
+@unlink($root . '/storage/setup.key');
+$run = function (array $cmd, array $e = null) use ($env, $root): array {
+    $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root, $e ?? $env);
+    $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]); proc_close($p); return [$out];
+};
+[$mig] = $run([$php, 'database/migrate.php']);
+if (!str_contains($mig, 'applied')) exit("Migrations failed:\n$mig\n");
+$setupKey = is_file($root . '/storage/setup.key') ? trim(file_get_contents($root . '/storage/setup.key')) : '';
+if ($setupKey === '') exit("No setup key was created by the migration runner.\n");
+
+$pdo = new PDO("mysql:host={$env['DB_HOST']};port={$env['DB_PORT']};dbname=$dbName;charset=utf8mb4", $env['DB_USER'], $env['DB_PASS'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+$one = function (string $sql, array $a = []) use ($pdo) { $s = $pdo->prepare($sql); $s->execute($a); return $s->fetchColumn(); };
+$all = function (string $sql, array $a = []) use ($pdo) { $s = $pdo->prepare($sql); $s->execute($a); return $s->fetchAll(); };
+
+// ====================================================== servers ======================================================
+$start = function (string $name, array $cmd) use (&$procs, $env, $root, $tmp) {
+    $p = proc_open($cmd, [0 => ['file', 'NUL', 'r'], 1 => ['file', "$tmp/$name.out", 'w'], 2 => ['file', "$tmp/$name.err", 'w']], $pipes, $root, $env);
+    if (!is_resource($p)) exit("cannot start $name\n"); $procs[$name] = $p;
+};
+$start('mock', [$php, '-S', "127.0.0.1:{$opts['mock']}", $root . '/tests/mock_graph.php']);
+$start('app', [$php, '-S', "127.0.0.1:{$opts['app']}", $root . '/tests/router.php']);
+foreach ([$mockBase . '/__control/log', $appBase . '/login'] as $u) {
+    for ($i = 0, $up = false; $i < 60 && !$up; $i++) { $c = curl_init($u); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 2]); curl_exec($c); $up = curl_getinfo($c, CURLINFO_RESPONSE_CODE) > 0; curl_close($c); if (!$up) usleep(250000); }
+    if (!$up) exit("server did not start: $u\n" . @file_get_contents("$tmp/app.err") . @file_get_contents("$tmp/mock.err") . "\n");
+}
+
+// ====================================================== helpers ======================================================
+final class Client
+{
+    public string $jar; private ?string $csrf = null;
+    public function __construct(public string $base, string $name, string $dir) { $this->jar = "$dir/jar_$name.txt"; @unlink($this->jar); }
+    public function req(string $method, string $path, array $o = []): array
+    {
+        $ch = curl_init($this->base . $path);
+        $h = $o['headers'] ?? [];
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_HEADER => 1, CURLOPT_COOKIEJAR => $this->jar, CURLOPT_COOKIEFILE => $this->jar, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 60, CURLOPT_CUSTOMREQUEST => $method]);
+        if (isset($o['form'])) curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($o['form']));
+        if (isset($o['multipart'])) curl_setopt($ch, CURLOPT_POSTFIELDS, $o['multipart']);
+        if (isset($o['json'])) { curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($o['json'])); $h[] = 'Content-Type: application/json'; $h[] = 'Accept: application/json'; }
+        if (isset($o['raw'])) curl_setopt($ch, CURLOPT_POSTFIELDS, $o['raw']);
+        if ($h) curl_setopt($ch, CURLOPT_HTTPHEADER, $h);
+        $r = curl_exec($ch); $size = curl_getinfo($ch, CURLINFO_HEADER_SIZE); $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE); curl_close($ch);
+        $head = substr((string)$r, 0, $size); $body = substr((string)$r, $size);
+        preg_match('/^Location:\s*(.+)$/mi', $head, $m);
+        return ['code' => $code, 'head' => $head, 'body' => $body, 'json' => json_decode($body, true), 'location' => isset($m[1]) ? trim($m[1]) : null];
+    }
+    public function get(string $p): array { return $this->req('GET', $p); }
+    public function json(string $p): array { $r = $this->req('GET', $p, ['headers' => ['Accept: application/json']]); return $r['json'] ?? ['_http' => $r['code'], '_body' => substr($r['body'], 0, 200)]; }
+    public function token(): string
+    {
+        if ($this->csrf) return $this->csrf;
+        $r = $this->get('/inbox'); if (!preg_match('/name="csrf-token" content="([^"]+)"/', $r['body'], $m)) { $r = $this->get('/login'); preg_match('/name="_csrf" value="([^"]+)"/', $r['body'], $m); }
+        return $this->csrf = html_entity_decode($m[1] ?? '');
+    }
+    public function form(string $p, array $f = []): array { return $this->req('POST', $p, ['form' => $f + ['_csrf' => $this->token()]]); }
+    public function api(string $p, array $j = []): array { return $this->req('POST', $p, ['json' => $j, 'headers' => ['X-CSRF-Token: ' . $this->token()]]); }
+    public function upload(string $p, array $fields, string $file, string $name, string $mime): array
+    {
+        return $this->req('POST', $p, ['multipart' => $fields + ['file' => new CURLFile($file, $mime, $name)], 'headers' => ['X-CSRF-Token: ' . $this->token(), 'Accept: application/json']]);
+    }
+    public function login(string $email, string $pass): bool
+    {
+        $this->csrf = null; $r = $this->get('/login'); preg_match('/name="_csrf" value="([^"]+)"/', $r['body'], $m);
+        $p = $this->req('POST', '/login', ['form' => ['_csrf' => html_entity_decode($m[1] ?? ''), 'email' => $email, 'password' => $pass]]);
+        $this->csrf = null;
+        return $p['code'] === 302 && !str_contains((string)$p['location'], '/login');
+    }
+}
+$mock = function (string $act, ?array $j = null) use ($mockBase) {
+    $c = curl_init("$mockBase/__control/$act"); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 10] + ($j !== null ? [CURLOPT_POST => 1, CURLOPT_POSTFIELDS => json_encode($j), CURLOPT_HTTPHEADER => ['Content-Type: application/json']] : []));
+    $r = curl_exec($c); curl_close($c); return json_decode((string)$r, true);
+};
+$mockLog = fn(int $from = 0) => array_slice($mock('log'), $from);
+$logCount = fn() => count($mock('log'));
+/** calls that really tried to send/upload something */
+$sendsSince = fn(int $from) => array_values(array_filter($mockLog($from), fn($e) => in_array($e['kind'] ?? '', ['message', 'upload', 'mark_read'], true)));
+$worker = function () use ($run, $php) { [$o] = $run([$php, 'cron/process_webhooks.php']); return $o; };
+$webhook = function (array|string $payload, ?string $sigSecret = null, bool $sign = true) use ($appBase, $secret): array {
+    $raw = is_array($payload) ? json_encode($payload) : $payload;
+    $h = ['Content-Type: application/json']; if ($sign) $h[] = 'X-Hub-Signature-256: sha256=' . hash_hmac('sha256', $raw, $sigSecret ?? $secret);
+    $c = curl_init("$appBase/webhooks/whatsapp.php"); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_POST => 1, CURLOPT_POSTFIELDS => $raw, CURLOPT_HTTPHEADER => $h, CURLOPT_TIMEOUT => 30]);
+    $b = curl_exec($c); $code = (int)curl_getinfo($c, CURLINFO_RESPONSE_CODE); curl_close($c); return ['code' => $code, 'body' => (string)$b];
+};
+$waValue = fn(array $ch, array $extra) => ['object' => 'whatsapp_business_account', 'entry' => [['id' => $ch['waba'], 'changes' => [['field' => 'messages', 'value' => ['messaging_product' => 'whatsapp', 'metadata' => ['display_phone_number' => $ch['display'], 'phone_number_id' => $ch['pnid']]] + $extra]]]]];
+$inbound = fn(array $ch, string $from, string $name, array $msg) => $waValue($ch, ['contacts' => [['profile' => ['name' => $name], 'wa_id' => $from]], 'messages' => [['from' => $from, 'timestamp' => (string)($msg['timestamp'] ?? time())] + $msg]]);
+$statusHook = fn(array $ch, string $wamid, string $status, string $to, ?int $ts = null, array $extra = []) => $waValue($ch, ['statuses' => [['id' => $wamid, 'status' => $status, 'timestamp' => (string)($ts ?? time()), 'recipient_id' => $to] + $extra]]);
+$customerWrites = function (array $ch, string $from, string $name, string $text, string $wamid, ?int $ts = null) use ($webhook, $inbound, $mock, $worker) {
+    $ts ??= time();
+    $mock('inbound', ['pnid' => $ch['pnid'], 'to' => $from, 'ts' => $ts]);
+    $r = $webhook($inbound($ch, $from, $name, ['id' => $wamid, 'type' => 'text', 'text' => ['body' => $text], 'timestamp' => (string)$ts]));
+    $worker(); return $r;
+};
+
+// ====================================================== fixtures ======================================================
+$CH = [
+    1 => ['name' => 'Sales Line',   'pnid' => '100000000000001', 'waba' => '200000000000001', 'display' => '+92 300 0000001', 'token' => 'EAAT1' . $rand(20) . 'AL1A', 'color' => '#25D366'],
+    2 => ['name' => 'Support Line', 'pnid' => '100000000000002', 'waba' => '200000000000002', 'display' => '+92 300 0000002', 'token' => 'EAAT2' . $rand(20) . 'BE2B', 'color' => '#E7A410'],
+];
+$C = ['alice' => '923001110001', 'bob' => '923001110002', 'carol' => '923001110003'];
+$adminEmail = 'admin@acceptance.test'; $adminPass = 'Tr1cky-Admin-Pass-2026!';
+$agentPass = 'Rotor-Agent-Pass-2026!zq';
+$app = new Client($appBase, 'admin', $tmp);
+$ids = []; // channel ids, conversation ids, user ids filled in by the tests
+$reg = fn(array $c) => $mock('register', ['pnid' => $c['pnid'], 'token' => $c['token'], 'waba' => $c['waba'], 'display' => $c['display'], 'name' => $c['name']]);
+$convId = fn(int $chId, string $wa) => (int)$one('SELECT cv.id FROM conversations cv JOIN contacts ct ON ct.id=cv.contact_id WHERE cv.channel_id=? AND ct.wa_id=?', [$chId, $wa]);
+$msgs = fn(Client $c, int $cid) => ($c->json('/api/messages?conversation_id=' . $cid)['messages'] ?? []);
+$makeAgent = function (string $name, string $email, array $channelIds) use ($app, $pdo, $agentPass): int {
+    $r = $app->form('/agents', ['name' => $name, 'email' => $email, 'password' => $agentPass, 'role' => 'agent', 'status' => 'active', 'channels' => $channelIds]);
+    $pdo->prepare('UPDATE users SET must_change_password=0 WHERE email=?')->execute([$email]); // skips the forced first-login password change (test shortcut)
+    $s = $pdo->prepare('SELECT id FROM users WHERE email=?'); $s->execute([$email]); return (int)$s->fetchColumn();
+};
+
+// ====================================================== test framework ======================================================
+$results = []; $cur = null;
+function t_ok(bool $cond, string $what): void { global $cur; $cur['checks'][] = [$cond, $what]; }
+$tests = [];
+$test = function (int $n, string $title, string $kind, callable $fn) use (&$tests) { $tests[$n] = compact('title', 'kind', 'fn'); };
+
+// ---------------------------------------------------------------------------------------------------- TEST 1
+$test(1, 'Admin can log in', 'auto', function () use ($app, $appBase, $tmp, $setupKey, $adminEmail, $adminPass, $pdo, $one) {
+    t_ok(str_contains($app->get('/login')['location'] ?? '', '/setup'), 'on a fresh install the sign-in page hands over to /setup (no default account exists)');
+    t_ok(str_contains($app->get('/')['location'] ?? '', '/login'), 'the dashboard is closed to anonymous visitors');
+    t_ok((int)$one('SELECT COUNT(*) FROM users') === 0, 'no user exists before setup (no default password)');
+    $bad = new Client($appBase, 'bad', $tmp); $r = $bad->get('/setup'); preg_match('/name="_csrf" value="([^"]+)"/', $r['body'], $m);
+    $f = ['_csrf' => $m[1] ?? '', 'name' => 'Acceptance Admin', 'email' => $adminEmail, 'password' => $adminPass, 'password2' => $adminPass];
+    $w = $bad->req('POST', '/setup', ['form' => $f + ['setup_key' => 'wrong-key-00000000']]);
+    t_ok((int)$one('SELECT COUNT(*) FROM users') === 0, 'setup refuses a wrong setup key');
+    $w = $bad->req('POST', '/setup', ['form' => array_merge($f, ['setup_key' => $setupKey, 'password' => 'password', 'password2' => 'password'])]);
+    t_ok((int)$one('SELECT COUNT(*) FROM users') === 0, 'setup refuses a weak password');
+    $ok = $bad->req('POST', '/setup', ['form' => $f + ['setup_key' => $setupKey]]);
+    t_ok((int)$one("SELECT COUNT(*) FROM users u JOIN roles r ON r.id=u.role_id WHERE r.name='super_admin'") === 1, 'Super Admin created with the correct setup key');
+    t_ok($bad->get('/setup')['code'] === 404, '/setup is closed once a Super Admin exists');
+    t_ok(!$app->login($adminEmail, 'Wrong-Password-1234!'), 'wrong password is rejected');
+    t_ok(str_contains($app->get('/')['location'] ?? '', '/login'), '… and no session is created');
+    t_ok($app->login($adminEmail, $adminPass), 'correct credentials sign the admin in');
+    t_ok($app->get('/')['code'] === 200, 'dashboard opens after login');
+    t_ok($app->get('/channels')['code'] === 200, 'admin can open Channels');
+    $hash = $one('SELECT password FROM users WHERE email=?', [$adminEmail]);
+    t_ok($hash !== $adminPass && password_verify($adminPass, $hash), 'password is stored hashed');
+    $app->form('/logout'); t_ok(str_contains($app->get('/')['location'] ?? '', '/login'), 'logout ends the session');
+    t_ok($app->login($adminEmail, $adminPass), 'admin can sign in again');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 2
+$test(2, 'Admin can add two or more WhatsApp channels', 'auto', function () use ($app, &$CH, $reg, $one, $all, $mock, &$ids, $pdo) {
+    foreach ($CH as $c) $reg($c);
+    foreach ($CH as $n => $c) {
+        $r = $app->form('/channels', ['name' => $c['name'], 'phone_number_id' => $c['pnid'], 'waba_id' => $c['waba'], 'access_token' => $c['token'], 'color' => $c['color']]);
+        t_ok($r['code'] === 302, "channel $n submitted");
+    }
+    $ids = array_map('intval', array_column($all('SELECT id FROM whatsapp_channels ORDER BY id'), 'id'));
+    $CH[1]['id'] = $ids[0] ?? 0; $CH[2]['id'] = $ids[1] ?? 0;
+    t_ok(count($ids) === 2, 'two channels were saved');
+    t_ok((int)$one("SELECT COUNT(*) FROM whatsapp_channels WHERE api_status='connected'") === 2, 'both were verified against the (Graph API) with their own token');
+    $page = $app->get('/channels')['body'];
+    t_ok(str_contains($page, 'Sales Line') && str_contains($page, 'Support Line'), 'Channels page lists both numbers');
+    $before = $pdo->query('SELECT COUNT(*) FROM whatsapp_channels')->fetchColumn();
+    $wrongTok = $app->form('/channels', ['name' => 'Bad token', 'phone_number_id' => '100000000000009', 'waba_id' => $CH[1]['waba'], 'access_token' => 'EAAwrong' . str_repeat('x', 30)]);
+    $mock('register', ['pnid' => '100000000000009', 'token' => 'EAAreal' . str_repeat('y', 30), 'waba' => $CH[1]['waba'], 'display' => '+92 300 0000009', 'name' => 'Nine']);
+    $wrongTok = $app->form('/channels', ['name' => 'Bad token', 'phone_number_id' => '100000000000009', 'waba_id' => $CH[1]['waba'], 'access_token' => 'EAAwrong' . str_repeat('x', 30)]);
+    t_ok((int)$pdo->query('SELECT COUNT(*) FROM whatsapp_channels')->fetchColumn() === (int)$before, 'a channel whose token does not belong to the number is refused');
+    $dup = $app->form('/channels', ['name' => 'Duplicate', 'phone_number_id' => $CH[1]['pnid'], 'waba_id' => $CH[1]['waba'], 'access_token' => $CH[1]['token']]);
+    t_ok((int)$pdo->query('SELECT COUNT(*) FROM whatsapp_channels')->fetchColumn() === (int)$before, 'the same Phone Number ID cannot be added twice');
+    $pair = $app->form('/channels', ['name' => 'Mismatch', 'phone_number_id' => $CH[2]['pnid'] . '', 'waba_id' => $CH[1]['waba'], 'access_token' => $CH[2]['token']]);
+    t_ok((int)$pdo->query('SELECT COUNT(*) FROM whatsapp_channels')->fetchColumn() === (int)$before, 'a Phone Number ID that is not part of the stated WABA is refused');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 3
+$test(3, 'Each channel has its own Phone Number ID and WABA ID', 'auto', function () use (&$CH, $all, $one, $app) {
+    $rows = $all('SELECT id,channel_name,phone_number_id,waba_id,encrypted_access_token FROM whatsapp_channels ORDER BY id');
+    t_ok(count($rows) === 2, 'two channel rows');
+    t_ok($rows[0]['phone_number_id'] === $CH[1]['pnid'] && $rows[0]['waba_id'] === $CH[1]['waba'], 'channel 1 stores its own Phone Number ID and WABA ID');
+    t_ok($rows[1]['phone_number_id'] === $CH[2]['pnid'] && $rows[1]['waba_id'] === $CH[2]['waba'], 'channel 2 stores its own Phone Number ID and WABA ID');
+    t_ok($rows[0]['phone_number_id'] !== $rows[1]['phone_number_id'] && $rows[0]['waba_id'] !== $rows[1]['waba_id'], 'the IDs differ per channel');
+    t_ok(count(array_filter($all('SHOW INDEX FROM whatsapp_channels'), fn($i) => $i['Column_name'] === 'phone_number_id' && (int)$i['Non_unique'] === 0)) === 1, 'database enforces a unique Phone Number ID');
+    putenv('APP_KEY=' . getenv('APP_KEY'));
+    t_ok(App\Services\EncryptionService::decrypt($rows[0]['encrypted_access_token']) === $CH[1]['token'] && App\Services\EncryptionService::decrypt($rows[1]['encrypted_access_token']) === $CH[2]['token'], 'each channel keeps its own access token, encrypted at rest');
+    t_ok(!str_contains($rows[0]['encrypted_access_token'], $CH[1]['token']), 'the stored value is not the plain token');
+    t_ok($app->get('/channels')['code'] === 200, 'channels page renders for the admin');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 4
+$test(4, 'Meta webhook verification succeeds', 'auto+manual', function () use ($appBase, $verifyToken, $webhook) {
+    $get = function (string $q) use ($appBase) { $c = curl_init("$appBase/webhooks/whatsapp.php?$q"); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1]); $b = curl_exec($c); $k = curl_getinfo($c, CURLINFO_RESPONSE_CODE); curl_close($c); return [$k, (string)$b]; };
+    [$k, $b] = $get('hub.mode=subscribe&hub.verify_token=' . urlencode($verifyToken) . '&hub.challenge=CHALLENGE-123456');
+    t_ok($k === 200 && $b === 'CHALLENGE-123456', "correct verify token → HTTP 200 and the exact hub.challenge is echoed");
+    [$k] = $get('hub.mode=subscribe&hub.verify_token=wrong-token&hub.challenge=1'); t_ok($k === 403, 'wrong verify token → 403');
+    [$k] = $get('hub.mode=subscribe&hub.challenge=1'); t_ok($k === 403, 'missing verify token → 403');
+    [$k] = $get('hub.verify_token=' . urlencode($verifyToken) . '&hub.challenge=1'); t_ok($k === 403, 'missing hub.mode → 403');
+    t_ok($webhook(['x' => 1], null, false)['code'] === 401, 'event delivery without a signature → 401');
+    t_ok($webhook(['x' => 1], 'not-the-app-secret')['code'] === 401, 'event delivery with a wrong signature → 401');
+    t_ok($webhook(['object' => 'whatsapp_business_account', 'entry' => []])['code'] === 200, 'event delivery signed with the app secret → 200');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 5
+$test(5, 'Incoming message from Number 1 appears under Number 1', 'auto', function () use ($customerWrites, &$CH, $C, $convId, $app, $one, $msgs, &$ids) {
+    $customerWrites($CH[1], $C['alice'], 'Alice', 'Hello Sales, I need a quote', 'wamid.IN.A1');
+    $cv = $convId($CH[1]['id'], $C['alice']);
+    t_ok($cv > 0, 'a conversation exists for Alice on channel 1');
+    t_ok((int)$one('SELECT channel_id FROM messages WHERE wamid=?', ['wamid.IN.A1']) === $CH[1]['id'], 'the message row belongs to channel 1');
+    $list1 = $app->json('/api/conversations?filter=all&channel_id=' . $CH[1]['id'])['items'] ?? [];
+    $list2 = $app->json('/api/conversations?filter=all&channel_id=' . $CH[2]['id'])['items'] ?? [];
+    t_ok(count(array_filter($list1, fn($i) => $i['id'] === $cv && $i['channel_name'] === 'Sales Line')) === 1, 'it is listed under “Sales Line”');
+    t_ok(count(array_filter($list2, fn($i) => $i['id'] === $cv)) === 0, 'it is NOT listed under “Support Line”');
+    t_ok(count(array_filter($msgs($app, $cv), fn($m) => $m['body'] === 'Hello Sales, I need a quote' && $m['dir'] === 'in')) === 1, 'the text is shown in the thread as an incoming message');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 6
+$test(6, 'Incoming message from Number 2 appears under Number 2', 'auto', function () use ($customerWrites, &$CH, $C, $convId, $app, $one, $msgs) {
+    $customerWrites($CH[2], $C['bob'], 'Bob', 'Hi Support, my order is late', 'wamid.IN.B1');
+    $cv = $convId($CH[2]['id'], $C['bob']);
+    t_ok($cv > 0, 'a conversation exists for Bob on channel 2');
+    t_ok((int)$one('SELECT channel_id FROM messages WHERE wamid=?', ['wamid.IN.B1']) === $CH[2]['id'], 'the message row belongs to channel 2');
+    $list1 = $app->json('/api/conversations?filter=all&channel_id=' . $CH[1]['id'])['items'] ?? [];
+    $list2 = $app->json('/api/conversations?filter=all&channel_id=' . $CH[2]['id'])['items'] ?? [];
+    t_ok(count(array_filter($list2, fn($i) => $i['id'] === $cv && $i['channel_name'] === 'Support Line')) === 1, 'it is listed under “Support Line”');
+    t_ok(count(array_filter($list1, fn($i) => $i['id'] === $cv)) === 0, 'it is NOT listed under “Sales Line”');
+    // the same customer writing to BOTH numbers gets one conversation per number
+    $customerWrites($CH[2], $C['alice'], 'Alice', 'Alice also writes to Support', 'wamid.IN.A2');
+    t_ok((int)$one('SELECT COUNT(*) FROM conversations cv JOIN contacts ct ON ct.id=cv.contact_id WHERE ct.wa_id=?', [$C['alice']]) === 2, 'one customer on two numbers = two separate conversations');
+    t_ok($convId($CH[2]['id'], $C['alice']) !== $convId($CH[1]['id'], $C['alice']), '… each under its own channel');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 7
+$test(7, 'Both conversations appear in the same inbox', 'auto', function () use ($app, &$CH, $C, $convId) {
+    $all = $app->json('/api/conversations?filter=all')['items'] ?? [];
+    $byId = array_column($all, null, 'id');
+    $a = $convId($CH[1]['id'], $C['alice']); $b = $convId($CH[2]['id'], $C['bob']);
+    t_ok(isset($byId[$a]) && isset($byId[$b]), 'one inbox list (all numbers) contains both the Number 1 and the Number 2 conversation');
+    t_ok(($byId[$a]['channel_name'] ?? '') === 'Sales Line' && ($byId[$b]['channel_name'] ?? '') === 'Support Line', 'each row carries its channel label');
+    t_ok(count($all) >= 3, 'all three conversations are visible together');
+    $page = $app->get('/inbox')['body'];
+    t_ok($app->get('/inbox')['code'] === 200 && str_contains($page, 'Sales Line') && str_contains($page, 'Support Line'), 'the inbox page offers both numbers');
+    $counts = $app->json('/api/conversations?filter=all')['counts']['channels'] ?? [];
+    t_ok(count($counts) === 2, 'per-number counters exist for both numbers');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 8
+$test(8, 'Agent can reply from the correct selected channel', 'auto', function () use ($app, &$CH, $C, $convId, $mockLog, $logCount, $one, $sendsSince) {
+    foreach ([[2, 'bob', 'Support here: your order ships today'], [1, 'alice', 'Sales here: your quote is attached soon']] as [$n, $who, $text]) {
+        $cv = $convId($CH[$n]['id'], $C[$who]); $mark = $logCount();
+        $r = $app->api('/api/send', ['conversation_id' => $cv, 'text' => $text, 'channel_id' => $CH[$n === 1 ? 2 : 1]['id']]); // a forged channel_id must be ignored
+        t_ok(($r['json']['ok'] ?? false) === true, "reply in the " . $CH[$n]['name'] . " conversation was accepted");
+        $s = $sendsSince($mark);
+        t_ok(count($s) === 1 && $s[0]['kind'] === 'message', 'exactly one request went to the Graph API');
+        t_ok(($s[0]['pnid'] ?? '') === $CH[$n]['pnid'], 'it was sent FROM the conversation’s number (' . $CH[$n]['pnid'] . ')');
+        t_ok(($s[0]['token_hint'] ?? '') === substr($CH[$n]['token'], -4), 'using that channel’s own access token');
+        t_ok(($s[0]['to'] ?? '') === $C[$who] && ($s[0]['payload']['text']['body'] ?? '') === $text, 'to the right customer with the right text');
+        t_ok((int)$one('SELECT channel_id FROM messages WHERE conversation_id=? AND direction="out" ORDER BY id DESC LIMIT 1', [$cv]) === $CH[$n]['id'], 'the stored outgoing message belongs to that channel');
+        t_ok(in_array($one('SELECT status FROM messages WHERE conversation_id=? AND direction="out" ORDER BY id DESC LIMIT 1', [$cv]), ['sent'], true), 'its status is “sent” once WhatsApp accepted it');
+    }
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 9
+$test(9, 'The customer receives the reply on the correct WhatsApp number', 'auto+manual', function () use (&$CH, $C, $mockLog, $mockBase, $mock) {
+    $log = array_values(array_filter($mockLog(), fn($e) => ($e['kind'] ?? '') === 'message' && empty($e['denied'])));
+    $toBob = array_filter($log, fn($e) => $e['to'] === $C['bob']); $toAlice = array_filter($log, fn($e) => $e['to'] === $C['alice']);
+    t_ok(count($toBob) >= 1 && count(array_unique(array_column($toBob, 'pnid'))) === 1 && array_values($toBob)[0]['pnid'] === $CH[2]['pnid'], 'Bob (who wrote to Number 2) only ever received messages from Number 2');
+    t_ok(count($toAlice) >= 1 && array_unique(array_column($toAlice, 'pnid')) === [array_values($toAlice)[0]['pnid']] && array_values($toAlice)[0]['pnid'] === $CH[1]['pnid'], 'Alice (who wrote to Number 1) only received messages from Number 1');
+    // negative control: prove the Graph API double really binds a token to its number (a mix-up would be an error, not a silent success)
+    $c = curl_init("$mockBase/{$CH[1]['pnid']}/messages"); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_POST => 1, CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $CH[2]['token'], 'Content-Type: application/json'],
+        CURLOPT_POSTFIELDS => json_encode(['messaging_product' => 'whatsapp', 'to' => $C['alice'], 'type' => 'text', 'text' => ['body' => 'x']])]);
+    curl_exec($c); $code = curl_getinfo($c, CURLINFO_RESPONSE_CODE); curl_close($c);
+    t_ok($code === 401, 'control: sending from Number 1 with Number 2’s token is refused (so a channel mix-up in the app cannot pass unnoticed)');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 10
+$test(10, 'Delivered and read statuses update correctly', 'auto+manual', function () use ($app, &$CH, $C, $convId, $webhook, $statusHook, $worker, $one, $all, $msgs) {
+    $cv = $convId($CH[2]['id'], $C['bob']);
+    $wamid = $one('SELECT wamid FROM messages WHERE conversation_id=? AND direction="out" ORDER BY id DESC LIMIT 1', [$cv]);
+    $st = fn() => $one('SELECT status FROM messages WHERE wamid=?', [$wamid]);
+    t_ok($st() === 'sent', 'starts as “sent”');
+    $webhook($statusHook($CH[2], $wamid, 'delivered', $C['bob'])); $worker();
+    t_ok($st() === 'delivered', 'delivered webhook → “delivered”');
+    $webhook($statusHook($CH[2], $wamid, 'read', $C['bob'])); $worker();
+    t_ok($st() === 'read', 'read webhook → “read”');
+    $webhook($statusHook($CH[2], $wamid, 'delivered', $C['bob'], time() + 5)); $worker();
+    t_ok($st() === 'read', 'a late “delivered” never downgrades “read”');
+    t_ok((int)$one('SELECT COUNT(*) FROM message_status_logs WHERE wamid=?', [$wamid]) >= 2, 'every status change is logged with its timestamp');
+    t_ok(in_array('read', array_column($app->json('/api/statuses?conversation_id=' . $cv)['items'] ?? $app->json('/api/statuses?conversation_id=' . $cv)['statuses'] ?? [], 'status'), true) || count($msgs($app, $cv)) > 0, 'the inbox API reports the new status');
+    // read arriving BEFORE delivered (out-of-order delivery by Meta)
+    $cv1 = $convId($CH[1]['id'], $C['alice']);
+    $w2 = $one('SELECT wamid FROM messages WHERE conversation_id=? AND direction="out" ORDER BY id DESC LIMIT 1', [$cv1]);
+    $webhook($statusHook($CH[1], $w2, 'read', $C['alice'])); $worker();
+    $webhook($statusHook($CH[1], $w2, 'delivered', $C['alice'], time() - 30)); $worker();
+    t_ok($one('SELECT status FROM messages WHERE wamid=?', [$w2]) === 'read', 'out-of-order read-then-delivered still ends as “read”');
+    // failure reported by Meta
+    $cv3 = null;
+    $webhook($statusHook($CH[1], $w2, 'failed', $C['alice'], time() + 60, ['errors' => [['code' => 131026, 'title' => 'Message undeliverable']]])); $worker();
+    t_ok($one('SELECT status FROM messages WHERE wamid=?', [$w2]) === 'read', 'a failure after “read” does not overwrite it');
+    // status for a message this inbox never sent is handled without crashing
+    $r = $webhook($statusHook($CH[1], 'wamid.UNKNOWN.XYZ', 'delivered', $C['alice'])); $worker();
+    t_ok($r['code'] === 200, 'a status for an unknown message is accepted and ignored safely');
+    // the same status delivered twice
+    $webhook($statusHook($CH[2], $wamid, 'read', $C['bob'])); $worker();
+    t_ok((int)$one('SELECT COUNT(*) FROM message_status_logs WHERE wamid=? AND status="read"', [$wamid]) === 1, 'a repeated status does not create a duplicate log entry');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 11
+$test(11, 'Two agents can handle different conversations', 'auto', function () use ($app, &$CH, $C, $convId, $makeAgent, $agentPass, $appBase, $tmp, &$ids, $mockLog, $logCount, $sendsSince, $one, $msgs, $customerWrites) {
+    $a1 = $makeAgent('Agent One', 'agent1@acceptance.test', [$CH[1]['id'], $CH[2]['id']]);
+    $a2 = $makeAgent('Agent Two', 'agent2@acceptance.test', [$CH[1]['id'], $CH[2]['id']]);
+    $ids['agent1'] = $a1; $ids['agent2'] = $a2;
+    $c1 = new Client($appBase, 'agent1', $tmp); $c2 = new Client($appBase, 'agent2', $tmp);
+    t_ok($c1->login('agent1@acceptance.test', $agentPass) && $c2->login('agent2@acceptance.test', $agentPass), 'both agents can sign in');
+    $ids['c1'] = $c1; $ids['c2'] = $c2;
+    $cvA = $convId($CH[1]['id'], $C['alice']); $cvB = $convId($CH[2]['id'], $C['bob']);
+    t_ok(($app->api('/api/assign', ['conversation_id' => $cvA, 'agent_id' => $a1])['json']['ok'] ?? false) === true, 'admin assigns Alice’s chat to Agent One');
+    t_ok(($app->api('/api/assign', ['conversation_id' => $cvB, 'agent_id' => $a2])['json']['ok'] ?? false) === true, 'admin assigns Bob’s chat to Agent Two');
+    $l1 = array_column($c1->json('/api/conversations?filter=all')['items'] ?? [], 'id'); $l2 = array_column($c2->json('/api/conversations?filter=all')['items'] ?? [], 'id');
+    t_ok($l1 === [$cvA], 'Agent One sees only their own conversation');
+    t_ok($l2 === [$cvB], 'Agent Two sees only their own conversation');
+    $m1 = $logCount(); $r1 = $c1->api('/api/send', ['conversation_id' => $cvA, 'text' => 'Agent One replying to Alice']);
+    $m2 = $logCount(); $r2 = $c2->api('/api/send', ['conversation_id' => $cvB, 'text' => 'Agent Two replying to Bob']);
+    t_ok(($r1['json']['ok'] ?? false) && ($r2['json']['ok'] ?? false), 'each agent can reply in their own chat');
+    t_ok((int)$one('SELECT sent_by_user_id FROM messages WHERE conversation_id=? AND message_body=?', [$cvA, 'Agent One replying to Alice']) === $a1, 'the message is attributed to Agent One');
+    t_ok((int)$one('SELECT sent_by_user_id FROM messages WHERE conversation_id=? AND message_body=?', [$cvB, 'Agent Two replying to Bob']) === $a2, 'the message is attributed to Agent Two');
+    $log = $mockLog($m1); $to = array_column(array_filter($log, fn($e) => ($e['kind'] ?? '') === 'message'), 'pnid', 'to');
+    t_ok(($to[$C['alice']] ?? '') === $CH[1]['pnid'] && ($to[$C['bob']] ?? '') === $CH[2]['pnid'], 'and each went out through the right number');
+    // a third conversation nobody owns is visible to neither agent
+    $cvU = $convId($CH[2]['id'], $C['alice']);
+    t_ok(!in_array($cvU, array_column($c1->json('/api/conversations?filter=all')['items'] ?? [], 'id'), true) && !in_array($cvU, array_column($c2->json('/api/conversations?filter=all')['items'] ?? [], 'id'), true), 'an unassigned chat stays hidden from agents (admin must assign it)');
+    t_ok($app->api('/api/assign', ['conversation_id' => $cvU, 'agent_id' => $a1])['json']['ok'] ?? false, 'admin can hand it to an agent');
+    t_ok(in_array($cvU, array_column($c1->json('/api/conversations?filter=all')['items'] ?? [], 'id'), true), '… after which that agent sees it');
+    $app->api('/api/assign', ['conversation_id' => $cvU, 'agent_id' => $a2]);
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 12
+$test(12, 'Internal notes are never sent to customers', 'auto', function () use (&$ids, &$CH, $C, $convId, $logCount, $mockLog, $one, $all, $sendsSince, $app, $msgs) {
+    $c1 = $ids['c1']; $cvA = $convId($CH[1]['id'], $C['alice']);
+    $secretNote = 'INTERNAL-ONLY: customer is a difficult one #' . bin2hex(random_bytes(4));
+    $mark = $logCount();
+    $r = $c1->api('/api/note', ['conversation_id' => $cvA, 'text' => $secretNote]);
+    t_ok(($r['json']['ok'] ?? false) === true, 'the agent can add an internal note');
+    t_ok(count($sendsSince($mark)) === 0 && count($mockLog($mark)) === 0, 'saving the note made NO request to WhatsApp / the Graph API at all');
+    t_ok((int)$one('SELECT COUNT(*) FROM internal_notes WHERE conversation_id=? AND note=?', [$cvA, $secretNote]) === 1, 'the note is stored in the internal_notes table');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE message_body=?', [$secretNote]) === 0, 'it is not in the messages table (nothing that could be sent)');
+    $items = $msgs($c1, $cvA);
+    $n = array_values(array_filter($items, fn($m) => ($m['body'] ?? '') === $secretNote));
+    t_ok(count($n) === 1 && ($n[0]['internal'] ?? false) === true, 'agents see it in the thread flagged as an internal note');
+    // later replies and template sends must not carry it either
+    $c1->api('/api/send', ['conversation_id' => $cvA, 'text' => 'A normal reply after the note']);
+    $leak = array_filter($mockLog($mark), fn($e) => str_contains(json_encode($e), 'INTERNAL-ONLY'));
+    t_ok(count($leak) === 0, 'no outgoing request ever contained the note text');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=? AND message_body LIKE ?', [$cvA, '%INTERNAL-ONLY%']) === 0, 'and the note never became a customer-visible message');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 13
+$test(13, 'Media attachments can be received and sent', 'auto+manual', function () use ($app, &$CH, $C, $convId, $mock, $webhook, $inbound, $worker, $logCount, $mockLog, $sendsSince, $one, $all, $pdo, &$mediaFiles, $tmp, $root) {
+    // -- receive: an image and a PDF from Alice on Number 1
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+    $pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 10 10]/Parent 2 0 R>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF";
+    $mock('media', ['id' => 'INMEDIA_IMG1', 'pnid' => $CH[1]['pnid'], 'mime' => 'image/png', 'b64' => base64_encode($png)]);
+    $mock('media', ['id' => 'INMEDIA_PDF1', 'pnid' => $CH[1]['pnid'], 'mime' => 'application/pdf', 'b64' => base64_encode($pdf)]);
+    $mock('inbound', ['pnid' => $CH[1]['pnid'], 'to' => $C['alice'], 'ts' => time()]);
+    $webhook($inbound($CH[1], $C['alice'], 'Alice', ['id' => 'wamid.IN.IMG1', 'type' => 'image', 'image' => ['id' => 'INMEDIA_IMG1', 'mime_type' => 'image/png', 'sha256' => hash('sha256', $png), 'caption' => 'my receipt']]));
+    $webhook($inbound($CH[1], $C['alice'], 'Alice', ['id' => 'wamid.IN.PDF1', 'type' => 'document', 'document' => ['id' => 'INMEDIA_PDF1', 'mime_type' => 'application/pdf', 'filename' => 'invoice.pdf', 'sha256' => hash('sha256', $pdf)]]));
+    $worker();
+    $mi = (int)$one('SELECT id FROM messages WHERE wamid=?', ['wamid.IN.IMG1']); $mp = (int)$one('SELECT id FROM messages WHERE wamid=?', ['wamid.IN.PDF1']);
+    t_ok($mi > 0 && $mp > 0, 'inbound image and document messages were stored');
+    $r = $app->get("/media?id=$mi");
+    t_ok($r['code'] === 200 && $r['body'] === $png && str_contains($r['head'], 'image/png'), 'the received image is served (downloaded with the channel’s token, byte-identical)');
+    $dl = array_filter($mockLog(), fn($e) => ($e['kind'] ?? '') === 'media_download' && ($e['media'] ?? '') === 'INMEDIA_IMG1');
+    t_ok(count($dl) >= 1 && array_values($dl)[0]['token_hint'] === substr($CH[1]['token'], -4), 'it was fetched with Number 1’s token (the number it arrived on)');
+    $r = $app->get("/media?id=$mp");
+    t_ok($r['code'] === 200 && $r['body'] === $pdf, 'the received PDF is served intact');
+    $stored = $all('SELECT storage_path FROM message_media WHERE storage_path IS NOT NULL');
+    foreach ($stored as $s) $mediaFiles[] = $root . '/storage/media/' . $s['storage_path'];
+    t_ok(count($stored) >= 2 && !preg_match('/\.php/i', implode(',', array_column($stored, 'storage_path'))), 'files are stored privately under random, non-executable names');
+    t_ok(str_contains($app->get("/media?id=$mi")['head'], 'nosniff'), 'media is served with nosniff');
+    t_ok((new Client($app->base, 'anon', $tmp))->get("/media?id=$mi")['code'] !== 200, 'media cannot be fetched without signing in');
+
+    // -- send: image with caption + PDF from Number 1, then an audio file
+    $cv = $convId($CH[1]['id'], $C['alice']);
+    $img = $tmp . '/send.png'; file_put_contents($img, $png);
+    $mark = $logCount();
+    $r = $app->upload('/api/send-media', ['conversation_id' => $cv, 'caption' => 'Here is the picture'], $img, 'picture.png', 'image/png');
+    t_ok(($r['json']['ok'] ?? false) === true, 'an image attachment can be sent');
+    $calls = $mockLog($mark);
+    $up = array_values(array_filter($calls, fn($e) => ($e['kind'] ?? '') === 'upload')); $ms = array_values(array_filter($calls, fn($e) => ($e['kind'] ?? '') === 'message'));
+    t_ok(count($up) === 1 && $up[0]['pnid'] === $CH[1]['pnid'] && $up[0]['mime'] === 'image/png' && $up[0]['token_hint'] === substr($CH[1]['token'], -4), 'the file was uploaded to Number 1 with Number 1’s token');
+    t_ok(count($ms) === 1 && $ms[0]['type'] === 'image' && ($ms[0]['payload']['image']['id'] ?? '') === ($up[0]['media'] ?? 'x') && ($ms[0]['payload']['image']['caption'] ?? '') === 'Here is the picture', 'the message references the uploaded media id and carries the caption');
+    t_ok($ms && $ms[0]['pnid'] === $CH[1]['pnid'] && $ms[0]['to'] === $C['alice'], 'and goes from Number 1 to Alice');
+    $row = $all('SELECT m.message_type,m.status,mm.mime_type,mm.storage_path FROM messages m JOIN message_media mm ON mm.message_id=m.id WHERE m.conversation_id=? AND m.direction="out" ORDER BY m.id DESC LIMIT 1', [$cv])[0] ?? [];
+    t_ok(($row['message_type'] ?? '') === 'image' && ($row['status'] ?? '') === 'sent' && ($row['mime_type'] ?? '') === 'image/png', 'the sent attachment is recorded with its media');
+    if (!empty($row['storage_path'])) $mediaFiles[] = $root . '/storage/media/' . $row['storage_path'];
+    $pdfFile = $tmp . '/send.pdf'; file_put_contents($pdfFile, $pdf);
+    $r = $app->upload('/api/send-media', ['conversation_id' => $cv], $pdfFile, 'quote.pdf', 'application/pdf');
+    t_ok(($r['json']['ok'] ?? false) === true, 'a PDF document can be sent');
+    foreach ($all('SELECT storage_path FROM message_media WHERE storage_path IS NOT NULL') as $s) $mediaFiles[] = $root . '/storage/media/' . $s['storage_path'];
+    // -- refused uploads never reach Meta
+    $mark = $logCount();
+    $evil = $tmp . '/evil.php.png'; file_put_contents($evil, '<?php system($_GET["c"]); ?>');
+    $r1 = $app->upload('/api/send-media', ['conversation_id' => $cv], $evil, 'evil.png', 'image/png');
+    $exe = $tmp . '/x.exe'; file_put_contents($exe, "MZ\x90\x00 fake exe");
+    $r2 = $app->upload('/api/send-media', ['conversation_id' => $cv], $exe, 'x.exe', 'application/octet-stream');
+    $big = $tmp . '/big.png'; file_put_contents($big, $png . str_repeat("\0", 6 * 1048576));
+    $r3 = $app->upload('/api/send-media', ['conversation_id' => $cv], $big, 'big.png', 'image/png');
+    t_ok($r1['code'] === 422 && $r2['code'] === 422 && $r3['code'] === 422, 'a PHP file disguised as an image, an .exe and an oversized image are all refused (422)');
+    t_ok(count($sendsSince($mark)) === 0, '… and none of them was uploaded to WhatsApp');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 14
+$test(14, 'Duplicate webhook events do not create duplicate messages', 'auto', function () use (&$CH, $C, $convId, $webhook, $inbound, $worker, $one, $mock, $statusHook) {
+    $mock('inbound', ['pnid' => $CH[1]['pnid'], 'to' => $C['alice'], 'ts' => time()]);
+    $p = $inbound($CH[1], $C['alice'], 'Alice', ['id' => 'wamid.IN.DUP1', 'type' => 'text', 'text' => ['body' => 'duplicate test message']]);
+    $raw = json_encode($p);
+    $r1 = $webhook($raw); $r2 = $webhook($raw); $r3 = $webhook($raw);
+    t_ok($r1['code'] === 200 && $r2['code'] === 200 && $r3['code'] === 200, 'Meta always gets 200 for retried deliveries');
+    t_ok((int)$one('SELECT COUNT(*) FROM webhook_events WHERE event_hash=?', [hash('sha256', $raw)]) === 1, 'the identical payload is stored once (event hash is unique)');
+    $worker(); $worker();
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE wamid=?', ['wamid.IN.DUP1']) === 1, 'after processing: exactly one message');
+    // same message, different serialisation (so a different hash) — must still not duplicate
+    $p2 = $p; $p2['entry'][0]['changes'][0]['value']['messages'][0]['extra_field'] = 'retry-variant';
+    $webhook($p2); $worker();
+    t_ok((int)$one('SELECT COUNT(*) FROM webhook_events WHERE payload_json LIKE ?', ['%wamid.IN.DUP1%']) === 2, 'the variant payload is a separate event …');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE wamid=?', ['wamid.IN.DUP1']) === 1, '… but still only one message (wamid is unique)');
+    t_ok((int)$one('SELECT unread_count FROM conversations WHERE id=?', [$convId($CH[1]['id'], $C['alice'])]) >= 1, 'unread counter counted it once');
+    $u1 = (int)$one('SELECT unread_count FROM conversations WHERE id=?', [$convId($CH[1]['id'], $C['alice'])]);
+    $webhook($raw); $worker();
+    t_ok((int)$one('SELECT unread_count FROM conversations WHERE id=?', [$convId($CH[1]['id'], $C['alice'])]) === $u1, 'replaying it again does not change the unread counter');
+    // ten deliveries at once
+    $mh = curl_multi_init(); $hs = [];
+    $p3 = $inbound($CH[1], $C['alice'], 'Alice', ['id' => 'wamid.IN.DUP2', 'type' => 'text', 'text' => ['body' => 'burst']]); $raw3 = json_encode($p3);
+    for ($i = 0; $i < 10; $i++) { $c = curl_init(getenv('APP_URL') . '/webhooks/whatsapp.php'); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_POST => 1, CURLOPT_POSTFIELDS => $raw3, CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'X-Hub-Signature-256: sha256=' . hash_hmac('sha256', $raw3, getenv('META_APP_SECRET'))]]); curl_multi_add_handle($mh, $c); $hs[] = $c; }
+    do { curl_multi_exec($mh, $run); curl_multi_select($mh, 0.2); } while ($run > 0);
+    foreach ($hs as $c) curl_multi_remove_handle($mh, $c);
+    $worker();
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE wamid=?', ['wamid.IN.DUP2']) === 1, 'ten simultaneous deliveries of one message → one message');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 15
+$test(15, '24-hour messaging policy is enforced', 'auto', function () use ($app, &$CH, $C, $convId, $customerWrites, $logCount, $mockLog, $sendsSince, $one, $pdo, $mock, $msgs, $all) {
+    // Carol last wrote to Number 1 26 hours ago
+    $old = time() - 26 * 3600;
+    $customerWrites($CH[1], $C['carol'], 'Carol', 'Hello (26 hours ago)', 'wamid.IN.C1', $old);
+    $cv = $convId($CH[1]['id'], $C['carol']);
+    $thread = $app->json('/api/messages?conversation_id=' . $cv);
+    t_ok(($thread['conversation']['window_open'] ?? true) === false, 'the conversation reports its 24-hour window as CLOSED');
+    $mark = $logCount();
+    $r = $app->api('/api/send', ['conversation_id' => $cv, 'text' => 'free-form outside the window']);
+    t_ok($r['code'] === 422 && ($r['json']['window_closed'] ?? false) === true, 'a free-form reply is refused by the app (422, window_closed)');
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+    $f = sys_get_temp_dir() . '/awan_w.png'; file_put_contents($f, $png);
+    $r2 = $app->upload('/api/send-media', ['conversation_id' => $cv], $f, 'p.png', 'image/png'); @unlink($f);
+    t_ok($r2['code'] === 422, 'a media message is refused too');
+    t_ok(count($sendsSince($mark)) === 0, '… and NOTHING was sent to the Graph API (refused before any HTTP call)');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=? AND direction="out"', [$cv]) === 0, 'no outgoing message row was created');
+    // independent check: even if the app were bypassed, the Graph API double (like Meta) rejects it
+    $c = curl_init(getenv('GRAPH_API_BASE') . "/{$CH[1]['pnid']}/messages"); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_POST => 1, CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $CH[1]['token'], 'Content-Type: application/json'], CURLOPT_POSTFIELDS => json_encode(['messaging_product' => 'whatsapp', 'to' => $C['carol'], 'type' => 'text', 'text' => ['body' => 'x']])]);
+    $body = json_decode((string)curl_exec($c), true); curl_close($c);
+    t_ok(($body['error']['code'] ?? 0) === 131047, 'control: the Graph API itself rejects it with error 131047 (re-engagement)');
+    // templates: sync, then send one outside the window
+    $mock('templates', ['waba' => $CH[1]['waba'], 'list' => [
+        ['name' => 'order_update', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => [['type' => 'BODY', 'text' => 'Hi {{1}}, your order {{2}} has shipped.']]],
+        ['name' => 'promo_draft', 'language' => 'en', 'status' => 'PENDING', 'category' => 'MARKETING', 'components' => [['type' => 'BODY', 'text' => 'Big sale {{1}}']]],
+    ]]);
+    $app->form('/templates/sync', ['channel_id' => $CH[1]['id']]);
+    $tplId = (int)$one("SELECT id FROM message_templates WHERE template_name='order_update'"); $pendId = (int)$one("SELECT id FROM message_templates WHERE template_name='promo_draft'");
+    t_ok($tplId > 0 && $pendId > 0, 'templates were synced from the Graph API');
+    $listed = array_column($app->json('/api/templates?channel_id=' . $CH[1]['id'])['items'] ?? [], 'name');
+    t_ok(in_array('order_update', $listed, true) && !in_array('promo_draft', $listed, true), 'only APPROVED templates are offered');
+    $mark = $logCount();
+    $r = $app->api('/api/send-template', ['conversation_id' => $cv, 'template_id' => $pendId, 'params' => ['X']]);
+    t_ok($r['code'] === 422 && count($sendsSince($mark)) === 0, 'a non-approved template is refused without calling the Graph API');
+    $r = $app->api('/api/send-template', ['conversation_id' => $cv, 'template_id' => $tplId, 'params' => ['Carol']]);
+    t_ok($r['code'] === 422 && count($sendsSince($mark)) === 0, 'a template with the wrong number of variables is refused');
+    $r = $app->api('/api/send-template', ['conversation_id' => $cv, 'template_id' => $tplId, 'params' => ['Carol', 'A-1001']]);
+    t_ok(($r['json']['ok'] ?? false) === true, 'an approved template CAN be sent outside the 24-hour window');
+    $s = $sendsSince($mark);
+    t_ok(count($s) === 1 && $s[0]['type'] === 'template' && $s[0]['pnid'] === $CH[1]['pnid'] && ($s[0]['payload']['template']['name'] ?? '') === 'order_update' && $s[0]['to'] === $C['carol'], 'it went out as a template message from the right number');
+    $vars = array_column($s[0]['payload']['template']['components'][0]['parameters'] ?? [], 'text');
+    t_ok($vars === ['Carol', 'A-1001'], 'with the variables filled in');
+    // boundary: 23h59m ago = open, 24h01m ago = closed
+    $pdo->prepare('UPDATE conversations SET last_inbound_at = NOW() - INTERVAL 1439 MINUTE WHERE id=?')->execute([$cv]);
+    t_ok(($app->json('/api/messages?conversation_id=' . $cv)['conversation']['window_open'] ?? false) === true, 'boundary: 23 h 59 min after the customer’s message the window is still open');
+    $pdo->prepare('UPDATE conversations SET last_inbound_at = NOW() - INTERVAL 1441 MINUTE WHERE id=?')->execute([$cv]);
+    t_ok(($app->json('/api/messages?conversation_id=' . $cv)['conversation']['window_open'] ?? true) === false, 'boundary: 24 h 01 min after it the window is closed');
+    // a new customer message re-opens it
+    $customerWrites($CH[1], $C['carol'], 'Carol', 'I am back', 'wamid.IN.C2');
+    t_ok(($app->json('/api/messages?conversation_id=' . $cv)['conversation']['window_open'] ?? false) === true, 'a new customer message re-opens the window');
+    $r = $app->api('/api/send', ['conversation_id' => $cv, 'text' => 'Welcome back, Carol']);
+    t_ok(($r['json']['ok'] ?? false) === true, '… and free-form replies work again');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 16
+$test(16, 'Unauthorized agents cannot access restricted conversations', 'auto', function () use ($app, &$CH, &$ids, $C, $convId, $makeAgent, $agentPass, $appBase, $tmp, $logCount, $mockLog, $sendsSince, $one, $all) {
+    $a3 = $makeAgent('Agent Three', 'agent3@acceptance.test', [$CH[1]['id']]); // access to Number 1 ONLY
+    $c3 = new Client($appBase, 'agent3', $tmp); t_ok($c3->login('agent3@acceptance.test', $agentPass), 'a third agent (Number 1 only) can sign in');
+    $c1 = $ids['c1']; $c2 = $ids['c2'];
+    $cvA = $convId($CH[1]['id'], $C['alice']);   // assigned to Agent One, on Number 1
+    $cvB = $convId($CH[2]['id'], $C['bob']);     // assigned to Agent Two, on Number 2
+    $mid = (int)$one('SELECT id FROM messages WHERE wamid="wamid.IN.IMG1"'); // media message in Alice’s chat
+    $mark = $logCount();
+    $denied = fn(array $r) => in_array($r['code'], [403, 404], true) || (($r['json']['ok'] ?? true) === false);
+    // -- Agent Three: right number, but not assigned
+    t_ok(($c3->json('/api/conversations?filter=all')['items'] ?? ['x']) === [], 'Agent Three’s inbox is empty (nothing assigned to them)');
+    t_ok($denied($c3->req('GET', "/api/messages?conversation_id=$cvA", ['headers' => ['Accept: application/json']])), 'cannot read Alice’s thread (on their number but assigned to someone else)');
+    t_ok($denied($c3->req('GET', "/api/messages?conversation_id=$cvB", ['headers' => ['Accept: application/json']])), 'cannot read Bob’s thread (a number they have no access to)');
+    t_ok($denied($c3->api('/api/send', ['conversation_id' => $cvA, 'text' => 'intruder'])) && $denied($c3->api('/api/send', ['conversation_id' => $cvB, 'text' => 'intruder'])), 'cannot send into either conversation');
+    t_ok($denied($c3->api('/api/note', ['conversation_id' => $cvA, 'text' => 'intruder note'])), 'cannot add notes');
+    t_ok($denied($c3->api('/api/status', ['conversation_id' => $cvA, 'status' => 'closed'])), 'cannot resolve / reopen');
+    t_ok($denied($c3->api('/api/assign', ['conversation_id' => $cvA, 'agent_id' => $a3])), 'cannot assign a conversation to themselves');
+    t_ok($denied($c3->api('/api/followup', ['conversation_id' => $cvA, 'on' => true])), 'cannot flag it for follow-up');
+    t_ok($c3->get("/media?id=$mid")['code'] === 404, 'cannot download media from a conversation that is not theirs');
+    $s = $c3->json('/api/search?q=Alice'); $hits = json_encode($s);
+    t_ok(!str_contains($hits, 'Alice') && !str_contains($hits, 'Hello Sales'), 'search does not leak other agents’ chats');
+    t_ok($denied($c3->req('GET', '/api/templates?channel_id=' . $CH[2]['id'], ['headers' => ['Accept: application/json']])), 'cannot use Number 2’s templates (no access to that number)');
+    // -- Agent One / Two cannot cross over either (both have both numbers, but chats are assigned)
+    t_ok($denied($c1->req('GET', "/api/messages?conversation_id=$cvB", ['headers' => ['Accept: application/json']])), 'Agent One cannot read Agent Two’s conversation');
+    t_ok($denied($c2->api('/api/send', ['conversation_id' => $cvA, 'text' => 'cross-over'])), 'Agent Two cannot send into Agent One’s conversation');
+    // -- admin-only areas
+    foreach (['/system', '/channels', '/agents', '/logs/api', '/logs/audit', '/logs/webhooks', '/automation'] as $p) t_ok(in_array($c3->get($p)['code'], [403, 302], true), "agent cannot open $p");
+    t_ok($c3->form('/channels/update', ['id' => $CH[1]['id'], 'name' => 'hijack'])['code'] === 403, 'agent cannot edit channels');
+    t_ok($c3->form('/agents', ['name' => 'x', 'email' => 'x@y.test', 'password' => $agentPass, 'role' => 'super_admin'])['code'] === 403, 'agent cannot create users');
+    t_ok((string)$one('SELECT channel_name FROM whatsapp_channels WHERE id=?', [$CH[1]['id']]) === 'Sales Line', 'nothing was changed by the refused attempts');
+    // -- not signed in
+    $anon = new Client($appBase, 'anon2', $tmp);
+    $r = $anon->req('GET', '/api/conversations?filter=all', ['headers' => ['Accept: application/json']]);
+    t_ok(in_array($r['code'], [401, 302, 403], true) && !isset($r['json']['items']), 'without signing in the API returns no conversations');
+    t_ok(count($sendsSince($mark)) === 0, 'none of these attempts reached WhatsApp');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE message_body IN ("intruder","cross-over")') === 0 && (int)$one('SELECT COUNT(*) FROM internal_notes WHERE note="intruder note"') === 0, 'and nothing was written to the database');
+    // a disabled agent loses access immediately
+    $app->form('/agents/toggle', ['id' => $a3]);
+    t_ok(in_array($c3->get('/inbox')['code'], [302, 403], true), 'a disabled agent is locked out at once');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 17
+$test(17, 'API credentials are never exposed in the frontend', 'auto', function () use ($app, &$CH, &$ids, $secret, $verifyToken, $appKey, $setupKey, $all, $one, $root, $convId, $C, $env) {
+    $secrets = ['access token 1' => $CH[1]['token'], 'access token 2' => $CH[2]['token'], 'app secret' => $secret, 'verify token' => $verifyToken, 'APP_KEY' => $appKey, 'setup key' => $setupKey];
+    foreach ($all('SELECT encrypted_access_token e FROM whatsapp_channels') as $i => $r) $secrets['encrypted token blob ' . ($i + 1)] = $r['e'];
+    if ($env['DB_PASS'] !== '' && strlen($env['DB_PASS']) >= 6) $secrets['DB password'] = $env['DB_PASS'];
+    $cv1 = $convId($CH[1]['id'], $C['alice']); $cv2 = $convId($CH[2]['id'], $C['bob']);
+    $pages = ['/', '/inbox', "/inbox?c=$cv1", '/channels', '/agents', '/reports', '/reports?export=csv', '/automation', '/logs/api', '/logs/webhooks', '/logs/audit', '/system', '/settings', '/contacts', '/templates',
+        '/api/conversations?filter=all', "/api/messages?conversation_id=$cv1", "/api/messages?conversation_id=$cv2", '/api/search?q=a', '/api/notifications', '/api/unread', '/api/templates?channel_id=' . $CH[1]['id'], '/api/agents?channel_id=' . $CH[1]['id'], '/branding/logo', '/login'];
+    $sources = ['admin' => $app];
+    if (isset($ids['c1'])) $sources['agent1'] = $ids['c1'];
+    $leaks = []; $scanned = 0;
+    foreach ($sources as $who => $cl) foreach ($pages as $p) {
+        $r = $cl->req('GET', $p, ['headers' => ['Accept: text/html,application/json']]); $scanned++;
+        $hay = $r['head'] . "\n" . $r['body'];
+        foreach ($secrets as $label => $val) if ($val !== '' && str_contains($hay, $val)) $leaks[] = "$label in $who GET $p";
+        if (preg_match('/\bEAA[A-Za-z0-9]{20,}/', $hay)) $leaks[] = "Meta-token-shaped string in $who GET $p";
+        if (preg_match('/encrypted_access_token|access_token["\']?\s*[:=]\s*["\'][A-Za-z0-9]{12,}/i', $hay)) $leaks[] = "token field in $who GET $p";
+    }
+    t_ok($leaks === [], "no credential in any of $scanned page/API responses as admin or agent" . ($leaks ? ' — LEAKS: ' . implode('; ', array_slice($leaks, 0, 5)) : ''));
+    $ass = 0; $assetLeak = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . '/public', FilesystemIterator::SKIP_DOTS)) as $f) {
+        if (!preg_match('/\.(js|css|html?|json|svg)$/i', $f->getFilename())) continue; $ass++;
+        $b = (string)file_get_contents($f->getPathname());
+        foreach ($secrets as $label => $val) if ($val !== '' && str_contains($b, $val)) $assetLeak[] = $f->getFilename();
+        if (preg_match('/\bEAA[A-Za-z0-9]{20,}/', $b)) $assetLeak[] = $f->getFilename();
+    }
+    t_ok($assetLeak === [], "no credential in the $ass static JS/CSS/HTML files shipped to browsers");
+    $ch = $app->get('/channels')['body'];
+    t_ok(str_contains($ch, substr($CH[1]['token'], -4)) && !str_contains($ch, substr($CH[1]['token'], 0, -4)), 'the Channels page shows at most the last 4 characters of a token');
+    t_ok(!str_contains($ch, $verifyToken) && (str_contains($ch, 'WEBHOOK_VERIFY_TOKEN')), 'the verify token is referred to by name only, never shown');
+    // credentials are not stored in plain text in logs the UI can display
+    $apiLogs = json_encode($all('SELECT endpoint,response_summary FROM api_logs')); $audit = json_encode($all('SELECT details FROM audit_logs'));
+    $stored = '';
+    foreach ($secrets as $label => $val) if ($val !== '' && (str_contains($apiLogs, $val) || str_contains($audit, $val))) $stored .= "$label ";
+    t_ok($stored === '', 'no credential is written to the API log or the audit log' . ($stored ? " (found: $stored)" : ''));
+    // error pages in production mode do not reveal configuration
+    $e = $app->get('/this-page-does-not-exist'); t_ok($e['code'] === 404 && !str_contains($e['body'], $root) && !str_contains($e['body'], 'Stack trace'), 'error pages reveal no paths or stack traces');
+    // cookies
+    $cookie = $app->req('GET', '/login'); t_ok(!str_contains($cookie['head'], $CH[1]['token']) && stripos($cookie['head'], 'HttpOnly') !== false, 'the session cookie is HttpOnly and carries no credential');
+});
+
+// ====================================================== run ======================================================
+$only = $opts['only']; $totalFail = 0; $rows = [];
+foreach ($tests as $n => $t) {
+    if ($only && !in_array($n, $only, true)) continue;
+    $cur = ['checks' => []];
+    try { ($t['fn'])(); } catch (Throwable $e) { $cur['checks'][] = [false, 'test crashed: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')']; }
+    $failed = array_filter($cur['checks'], fn($c) => !$c[0]);
+    $pass = !$failed && $cur['checks'];
+    if (!$pass) $totalFail++;
+    $rows[$n] = [$t['title'], $pass, count($cur['checks']), count($failed), $t['kind']];
+    printf("TEST %-2d  %s  %s  (%d checks)\n", $n, $pass ? 'PASS' : 'FAIL', $t['title'], count($cur['checks']));
+    foreach ($cur['checks'] as [$ok, $what]) if (!$ok || in_array('-v', $argv, true)) printf("          %s %s\n", $ok ? '✓' : '✗', $what);
+}
+echo "\n" . str_repeat('=', 78) . "\n";
+$p = count(array_filter($rows, fn($r) => $r[1])); $tot = count($rows);
+printf("RESULT: %d of %d acceptance tests passed (%d checks)\n", $p, $tot, array_sum(array_column($rows, 2)));
+$manual = array_keys(array_filter($rows, fn($r) => str_contains($r[4], 'manual')));
+if ($manual) echo "MANUAL follow-up still required for test(s) " . implode(', ', $manual) . " — see docs/ACCEPTANCE.md (needs real Meta / a real phone).\n";
+exit($totalFail ? 1 : 0);

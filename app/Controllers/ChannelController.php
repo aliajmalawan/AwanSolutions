@@ -19,7 +19,7 @@ class ChannelController
             'channels' => $list,
             'wabas' => Channel::wabaGroups(allowed_channel_ids()),
             'webhookUrl' => public_url('/webhooks/whatsapp.php'),
-            'verifyToken' => env('WEBHOOK_VERIFY_TOKEN', ''),
+            'verifyTokenSet' => (string)env('WEBHOOK_VERIFY_TOKEN', '') !== '',
             'appCfg' => [
                 'graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'),
                 'secret' => $cfg['app_secret'] !== '',

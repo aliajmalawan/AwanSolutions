@@ -2,7 +2,9 @@
 // Per-number credentials (phone_number_id, WABA id, access token) live in the `channels`
 // table (token encrypted). Only app-wide Meta settings are read from the environment.
 return [
-    'graph_url'    => 'https://graph.facebook.com/' . env('META_GRAPH_API_VERSION', 'v21.0'),
+    // Test hook (tests/acceptance.php): with APP_ENV=testing and GRAPH_API_BASE set, the client talks to a local test double of Meta's API.
+    // Never active in production (APP_ENV is not 'testing'); bin/preflight.php warns if it is.
+    'graph_url'    => (env('APP_ENV') === 'testing' && env('GRAPH_API_BASE')) ? rtrim((string)env('GRAPH_API_BASE'), '/') : 'https://graph.facebook.com/' . env('META_GRAPH_API_VERSION', 'v21.0'),
     'verify_token' => env('WEBHOOK_VERIFY_TOKEN', ''),
     'app_id'       => env('META_APP_ID', ''), // optional: lets the webhook check confirm it is OUR app that is subscribed
     'app_secret'   => env('META_APP_SECRET', ''),
@@ -13,5 +15,5 @@ return [
     'timeout'        => 30,
     'upload_timeout'  => 120,
     'max_attempts'    => 3,
-    'allow_http'      => false, // tests only: lets the client talk to a local mock server
+    'allow_http'      => env('APP_ENV') === 'testing' && (bool)env('GRAPH_API_BASE'), // tests only: lets the client talk to the local test double
 ];

@@ -27,7 +27,7 @@ $ago = fn(?string $t) => $t ? fmt_datetime(($t)) : null;
     <div class="col-lg-7"><div class="card h-100"><div class="card-body small">
       <strong>App-level webhook (set once in Meta → WhatsApp → Configuration)</strong><br>
       Callback URL: <code><?= e($webhookUrl) ?></code> <span class="text-muted">(public HTTPS)</span><br>
-      Verify token: <code><?= e($verifyToken ?: 'not set — add WHATSAPP_VERIFY_TOKEN to .env') ?></code> · subscribe to the <code>messages</code> field.<br>
+      Verify token: <?= $verifyTokenSet ? 'the value of <code>WEBHOOK_VERIFY_TOKEN</code> in your server settings (never shown here)' : '<strong class="text-danger">not set</strong> — add <code>WEBHOOK_VERIFY_TOKEN</code> to the server environment' ?> · subscribe to the <code>messages</code> field.<br>
       <span class="text-muted">One URL serves every number: incoming messages are routed to a channel by <code>metadata.phone_number_id</code>. Adding a channel never changes this URL.</span>
     </div></div></div>
     <div class="col-lg-5"><div class="card h-100"><div class="card-body small">
