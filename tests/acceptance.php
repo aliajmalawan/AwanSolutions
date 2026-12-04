@@ -521,16 +521,37 @@ $test(15, '24-hour messaging policy is enforced', 'auto', function () use ($app,
     $body = json_decode((string)curl_exec($c), true); curl_close($c);
     t_ok(($body['error']['code'] ?? 0) === 131047, 'control: the Graph API itself rejects it with error 131047 (re-engagement)');
     // templates: sync, then send one outside the window
+    $pdo->prepare("INSERT INTO message_templates (channel_id,template_name,language,body,status,is_hidden) VALUES (?, 'manually_hidden_template', 'en', 'Hidden', 'APPROVED', 1)")
+        ->execute([$CH[1]['id']]);
+    $manuallyHiddenId = (int)$pdo->lastInsertId();
     $mock('templates', ['waba' => $CH[1]['waba'], 'list' => [
         ['name' => 'order_update', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => [['type' => 'BODY', 'text' => 'Hi {{1}}, your order {{2}} has shipped.']]],
         ['name' => 'promo_draft', 'language' => 'en', 'status' => 'PENDING', 'category' => 'MARKETING', 'components' => [['type' => 'BODY', 'text' => 'Big sale {{1}}']]],
+        ['name' => 'manually_hidden_template', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => [['type' => 'BODY', 'text' => 'Hidden']]],
+        ['name' => 'hello_world', 'language' => 'en_US', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => [['type' => 'BODY', 'text' => 'Hello']]],
+        ['name' => 'jaspers_market_order_confirmation_v1', 'language' => 'en_US', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => [['type' => 'BODY', 'text' => 'Order']]],
+        ['name' => 'jaspers_market_plain_text_v1', 'language' => 'en_US', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => [['type' => 'BODY', 'text' => 'Sample']]],
     ]]);
     $app->form('/templates/sync', ['channel_id' => $CH[1]['id']]);
     $tplId = (int)$one("SELECT id FROM message_templates WHERE template_name='order_update'"); $pendId = (int)$one("SELECT id FROM message_templates WHERE template_name='promo_draft'");
     t_ok($tplId > 0 && $pendId > 0, 'templates were synced from the Graph API');
+    $samplesHidden = (int)$one("SELECT COUNT(*) FROM message_templates WHERE channel_id=? AND template_name IN ('hello_world','jaspers_market_order_confirmation_v1','jaspers_market_plain_text_v1') AND is_hidden=1", [$CH[1]['id']]);
+    t_ok($samplesHidden === 3 && (int)$one('SELECT is_hidden FROM message_templates WHERE id=?', [$manuallyHiddenId]) === 1, 'sample templates are hidden and sync preserves manually hidden templates');
     $listed = array_column($app->json('/api/templates?channel_id=' . $CH[1]['id'])['items'] ?? [], 'name');
-    t_ok(in_array('order_update', $listed, true) && !in_array('promo_draft', $listed, true), 'only APPROVED templates are offered');
+    t_ok(in_array('order_update', $listed, true) && !in_array('promo_draft', $listed, true)
+        && !in_array('hello_world', $listed, true) && !in_array('jaspers_market_order_confirmation_v1', $listed, true)
+        && !in_array('jaspers_market_plain_text_v1', $listed, true) && !in_array('manually_hidden_template', $listed, true),
+        'only visible APPROVED templates are offered in the selector');
+    $listing = $app->get('/templates');
+    t_ok(!str_contains($listing['body'], 'hello_world') && !str_contains($listing['body'], 'jaspers_market_order_confirmation_v1')
+        && !str_contains($listing['body'], 'jaspers_market_plain_text_v1') && str_contains($listing['body'], 'order_update'),
+        'the listing hides samples while retaining a legitimate template');
+    $app->form('/templates/sync', ['channel_id' => $CH[1]['id']]);
+    t_ok((int)$one("SELECT COUNT(*) FROM message_templates WHERE channel_id=? AND template_name IN ('hello_world','jaspers_market_order_confirmation_v1','jaspers_market_plain_text_v1') AND is_hidden=1", [$CH[1]['id']]) === 3,
+        'a subsequent Meta sync leaves sample templates hidden');
     $mark = $logCount();
+    $r = $app->api('/api/send-template', ['conversation_id' => $cv, 'template_id' => $manuallyHiddenId, 'params' => []]);
+    t_ok($r['code'] === 422 && count($sendsSince($mark)) === 0, 'a hidden template cannot be sent by directly posting its ID');
     $r = $app->api('/api/send-template', ['conversation_id' => $cv, 'template_id' => $pendId, 'params' => ['X']]);
     t_ok($r['code'] === 422 && count($sendsSince($mark)) === 0, 'a non-approved template is refused without calling the Graph API');
     $r = $app->api('/api/send-template', ['conversation_id' => $cv, 'template_id' => $tplId, 'params' => ['Carol']]);

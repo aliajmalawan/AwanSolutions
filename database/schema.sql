@@ -226,6 +226,7 @@ CREATE TABLE `message_templates` (
   `status` varchar(20) NOT NULL DEFAULT 'APPROVED',
   `param_count` int(11) NOT NULL DEFAULT 0,
   `components_json` mediumtext DEFAULT NULL,
+  `is_hidden` tinyint(1) NOT NULL DEFAULT 0,
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_tpl` (`channel_id`,`template_name`,`language`),

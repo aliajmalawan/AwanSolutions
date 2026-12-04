@@ -20,17 +20,18 @@ class TemplateController
         if ($ids) {
             $in = implode(',', $ids);
             foreach (['language', 'category', 'status'] as $col) {
-                // $facets[$col] = db()->query("SELECT DISTINCT $col FROM message_templates WHERE channel_id IN ($in) AND $col IS NOT NULL AND $col<>'' ORDER BY $col")->fetchAll(\PDO::FETCH_COLUMN);
                 $facets[$col] = db()->query("
-            SELECT DISTINCT $col
-            FROM message_templates
-WHERE channel_id IN ($in)
-AND is_hidden = 0
-AND status != 'Deleted'
-ORDER BY id DESC
-        ")->fetchAll(\PDO::FETCH_COLUMN);
+                    SELECT DISTINCT t.$col
+                    FROM message_templates t
+                    WHERE t.channel_id IN ($in)
+                      AND t.is_hidden = 0
+                      AND t.status <> 'DELETED'
+                      AND t.$col IS NOT NULL
+                      AND t.$col <> ''
+                    ORDER BY t.$col
+                ")->fetchAll(\PDO::FETCH_COLUMN);
             }
-            $where = ["t.channel_id IN ($in)"]; $args = [];
+            $where = ["t.channel_id IN ($in)", 't.is_hidden = 0']; $args = [];
             if ($f['channel_id'] && in_array($f['channel_id'], $ids, true)) { $where[] = 't.channel_id=?'; $args[] = $f['channel_id']; }
             if ($f['status'] !== '') { $where[] = 't.status=?'; $args[] = $f['status']; }
             if ($f['language'] !== '') { $where[] = 't.language=?'; $args[] = $f['language']; }

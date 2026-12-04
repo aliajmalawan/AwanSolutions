@@ -8,13 +8,15 @@ namespace App\Models;
  */
 class Template
 {
+    private const SAMPLE_TEMPLATE_NAMES = ['hello_world', 'jaspers_market_order_confirmation_v1', 'jaspers_market_plain_text_v1'];
+
     public const STATUS_BADGE = ['APPROVED' => 'success', 'PENDING' => 'warning', 'IN_APPEAL' => 'warning', 'REJECTED' => 'danger', 'PAUSED' => 'secondary',
         'DISABLED' => 'dark', 'FLAGGED' => 'warning', 'PENDING_DELETION' => 'dark', 'DELETED' => 'dark'];
 
     /** Approved templates this inbox can actually send, for one number. */
     public static function forChannel(int $channelId): array
     {
-        $st = db()->prepare('SELECT id,template_name AS name,language,category,body,param_count,components_json FROM message_templates WHERE channel_id=? AND status="APPROVED" ORDER BY template_name, language');
+        $st = db()->prepare('SELECT id,template_name AS name,language,category,body,param_count,components_json FROM message_templates WHERE channel_id=? AND is_hidden=0 AND status="APPROVED" ORDER BY template_name, language');
         $st->execute([$channelId]);
         $out = [];
         foreach ($st->fetchAll() as $t) {
@@ -28,7 +30,7 @@ class Template
 
     public static function find(int $id): ?array
     {
-        $st = db()->prepare('SELECT id,channel_id,template_name AS name,language,category,status,body,param_count,components_json FROM message_templates WHERE id=?');
+        $st = db()->prepare('SELECT id,channel_id,template_name AS name,language,category,status,body,param_count,components_json,is_hidden FROM message_templates WHERE id=?');
         $st->execute([$id]);
         return $st->fetch() ?: null;
     }
@@ -86,8 +88,9 @@ class Template
     {
         $list = ($service ?? Channel::service($channelId))->getMessageTemplates();
         $up = db()->prepare(
-            'INSERT INTO message_templates (channel_id,template_name,language,category,status,body,param_count,components_json) VALUES (?,?,?,?,?,?,?,?)
-             ON DUPLICATE KEY UPDATE category=VALUES(category),status=VALUES(status),body=VALUES(body),param_count=VALUES(param_count),components_json=VALUES(components_json)');
+            'INSERT INTO message_templates (channel_id,template_name,language,category,status,body,param_count,components_json,is_hidden) VALUES (?,?,?,?,?,?,?,?,?)
+             ON DUPLICATE KEY UPDATE category=VALUES(category),status=VALUES(status),body=VALUES(body),param_count=VALUES(param_count),components_json=VALUES(components_json),
+                 is_hidden=IF(VALUES(is_hidden)=1,1,is_hidden)');
         $seen = [];
         db_transaction(function () use ($list, $up, $channelId, &$seen) {
             foreach ($list as $t) {
@@ -95,7 +98,8 @@ class Template
                 foreach ($t['components'] ?? [] as $c) if (strtoupper((string)($c['type'] ?? '')) === 'BODY') $body = $c['text'] ?? '';
                 preg_match_all('/\{\{(\d+)\}\}/', $body, $m);
                 $up->execute([$channelId, $t['name'], $t['language'], $t['category'] ?? null, mb_substr((string)($t['status'] ?? 'PENDING'), 0, 20), $body,
-                    $m[1] ? max(array_map('intval', $m[1])) : 0, json_encode($t['components'] ?? [], JSON_UNESCAPED_UNICODE)]);
+                    $m[1] ? max(array_map('intval', $m[1])) : 0, json_encode($t['components'] ?? [], JSON_UNESCAPED_UNICODE),
+                    in_array((string)$t['name'], self::SAMPLE_TEMPLATE_NAMES, true) ? 1 : 0]);
                 $seen[$t['name'] . '|' . $t['language']] = true;
             }
             $st = db()->prepare("SELECT id,template_name,language FROM message_templates WHERE channel_id=? AND status<>'DELETED'");

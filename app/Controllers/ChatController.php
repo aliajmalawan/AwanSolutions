@@ -177,7 +177,7 @@ class ChatController
     {
         $conv = $this->conv();
         $tpl = Template::find((int)$this->body('template_id'));
-        if (!$tpl || (int)$tpl['channel_id'] !== (int)$conv['channel_id'] || $tpl['status'] !== 'APPROVED') {
+        if (!$tpl || (int)$tpl['channel_id'] !== (int)$conv['channel_id'] || $tpl['status'] !== 'APPROVED' || (int)$tpl['is_hidden'] !== 0) {
             json_out(['ok' => false, 'error' => 'Template not available for this number'], 422);
         }
         $an = \App\Models\Template::analyse($tpl['components_json'] ?? null);
