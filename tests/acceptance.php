@@ -209,6 +209,14 @@ $test(1, 'Admin can log in', 'auto', function () use ($app, $appBase, $tmp, $set
     t_ok($hash !== $adminPass && password_verify($adminPass, $hash), 'password is stored hashed');
     $app->form('/logout'); t_ok(str_contains($app->get('/')['location'] ?? '', '/login'), 'logout ends the session');
     t_ok($app->login($adminEmail, $adminPass), 'admin can sign in again');
+    $pdo->prepare("INSERT INTO users (name,email,password,role_id,status) VALUES (?,?,?,(SELECT id FROM roles WHERE name='super_admin'),'active')")
+        ->execute(['Protected Super Admin', 'admin@awansolutions.pk', password_hash('Protected-Test-Pass-2026!', PASSWORD_DEFAULT)]);
+    $protectedId = (int)$pdo->lastInsertId();
+    $delete = $app->form('/agents/delete', ['id' => $protectedId]);
+    t_ok($delete['code'] === 302 && (int)$one('SELECT COUNT(*) FROM users WHERE id=?', [$protectedId]) === 1,
+        'even a Super Admin cannot delete admin@awansolutions.pk');
+    t_ok(!str_contains($app->get('/agents')['body'], '/agents/delete'), 'the protected account has no Delete button');
+    $pdo->prepare('DELETE FROM users WHERE id=?')->execute([$protectedId]);
 });
 
 // ---------------------------------------------------------------------------------------------------- TEST 2

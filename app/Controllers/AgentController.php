@@ -11,6 +11,8 @@ use App\Services\AuditService;
  */
 class AgentController
 {
+    private const PROTECTED_SUPER_ADMIN_EMAIL = 'admin@awansolutions.pk';
+
     public function index(): void
     {
         $tabs = ['agents', 'teams'] + (can('permissions.manage') ? [2 => 'roles'] : []);
@@ -128,6 +130,10 @@ class AgentController
         $id = (int)input('id');
         $target = $this->target($id);
         $me = auth_user();
+        if (strcasecmp(trim($target['email']), self::PROTECTED_SUPER_ADMIN_EMAIL) === 0) {
+            flash('danger', 'This Super Admin account is protected and cannot be deleted.');
+            redirect('/agents');
+        }
         if ($id === $me['id']) { flash('danger', 'You cannot delete your own account.'); redirect('/agents'); }
         if (!Permissions::canManageRole($me['role'], $target['role'])) abort(403);
         if ($target['role'] === 'super_admin' && $this->otherActiveSupers($id) < 1) {
