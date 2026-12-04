@@ -221,7 +221,7 @@ $test(1, 'Admin can log in', 'auto', function () use ($app, $appBase, $tmp, $set
         && $protectedRow === ['name' => 'Protected Super Admin', 'status' => 'active', 'role' => 'super_admin'],
         'no user-management endpoint can edit, deactivate or delete admin@awansolutions.pk');
     $agentsPage = $app->get('/agents')['body'];
-    preg_match('/<tr\\b[^>]*>.*?admin@awansolutions\\.pk.*?<\\/tr>/s', $agentsPage, $protectedHtml);
+    preg_match('/<tr\\b[^>]*>(?:(?!<tr\\b).)*?admin@awansolutions\\.pk.*?<\\/tr>/s', $agentsPage, $protectedHtml);
     t_ok(isset($protectedHtml[0]) && !str_contains($protectedHtml[0], 'data-mode="edit')
         && !str_contains($protectedHtml[0], '/agents/delete') && !str_contains($protectedHtml[0], '/agents/toggle')
         && str_contains($protectedHtml[0], 'Protected account'), 'the protected account has no edit, deactivate or delete controls');

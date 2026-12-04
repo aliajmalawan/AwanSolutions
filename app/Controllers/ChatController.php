@@ -2,7 +2,7 @@
 namespace App\Controllers;
 
 use App\Models\{Channel, Conversation, Template};
-use App\Services\{ConversationService, MediaService};
+use App\Services\{AuditService, ConversationService, MediaService};
 
 /** Inbox page + JSON API used by public/assets/js/inbox.js. Every conversation access is channel-scoped. */
 class ChatController

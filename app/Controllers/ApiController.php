@@ -23,7 +23,7 @@ class ApiController
             $items[] = ['type' => 'Chat', 'icon' => 'fa-comments', 'title' => $r['name'] ?: '+' . $r['wa_id'], 'sub' => '+' . $r['wa_id'] . ' · ' . $r['channel'], 'url' => url('/inbox?c=' . $r['id'])];
         }
         if (mb_strlen($q) >= 3) {
-            $st = db()->prepare("SELECT m.id, m.body, cv.id AS cid, ct.name, ct.wa_id FROM messages m
+            $st = db()->prepare("SELECT m.id, m.message_body AS body, cv.id AS cid, ct.name, ct.wa_id FROM messages m
                     JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts ct ON ct.id=cv.contact_id
                     WHERE m.message_body LIKE ?$scope ORDER BY m.id DESC LIMIT 6");
             $st->execute([$like]);
