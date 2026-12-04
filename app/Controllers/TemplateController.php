@@ -18,10 +18,10 @@ class TemplateController
         ];
         $templates = []; $facets = ['language' => [], 'category' => [], 'status' => []];
         if ($ids) {
-    $in = implode(',', $ids);
-
-    foreach (['language', 'category', 'status'] as $col) {
-        $facets[$col] = db()->query("
+            $in = implode(',', $ids);
+            foreach (['language', 'category', 'status'] as $col) {
+                // $facets[$col] = db()->query("SELECT DISTINCT $col FROM message_templates WHERE channel_id IN ($in) AND $col IS NOT NULL AND $col<>'' ORDER BY $col")->fetchAll(\PDO::FETCH_COLUMN);
+                $facets[$col] = db()->query("
             SELECT DISTINCT $col
             FROM message_templates
             WHERE channel_id IN ($in)
@@ -30,8 +30,7 @@ class TemplateController
             AND $col <> ''
             ORDER BY $col
         ")->fetchAll(\PDO::FETCH_COLUMN);
-    }
-}
+            }
             $where = ["t.channel_id IN ($in)"]; $args = [];
             if ($f['channel_id'] && in_array($f['channel_id'], $ids, true)) { $where[] = 't.channel_id=?'; $args[] = $f['channel_id']; }
             if ($f['status'] !== '') { $where[] = 't.status=?'; $args[] = $f['status']; }
