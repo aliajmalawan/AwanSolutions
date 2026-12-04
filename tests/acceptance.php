@@ -608,6 +608,7 @@ $test(16, 'Unauthorized agents cannot access restricted conversations', 'auto', 
     t_ok($denied($c3->api('/api/send', ['conversation_id' => $cvA, 'text' => 'intruder'])) && $denied($c3->api('/api/send', ['conversation_id' => $cvB, 'text' => 'intruder'])), 'cannot send into either conversation');
     t_ok($denied($c3->api('/api/note', ['conversation_id' => $cvA, 'text' => 'intruder note'])), 'cannot add notes');
     t_ok($denied($c3->api('/api/status', ['conversation_id' => $cvA, 'status' => 'closed'])), 'cannot resolve / reopen');
+    t_ok($denied($c3->api('/api/conversations/delete', ['conversation_id' => $cvA])), 'agents cannot permanently delete conversations');
     t_ok($denied($c3->api('/api/assign', ['conversation_id' => $cvA, 'agent_id' => $a3])), 'cannot assign a conversation to themselves');
     t_ok($denied($c3->api('/api/followup', ['conversation_id' => $cvA, 'on' => true])), 'cannot flag it for follow-up');
     t_ok($c3->get("/media?id=$mid")['code'] === 404, 'cannot download media from a conversation that is not theirs');
@@ -672,6 +673,31 @@ $test(17, 'API credentials are never exposed in the frontend', 'auto', function 
     $e = $app->get('/this-page-does-not-exist'); t_ok($e['code'] === 404 && !str_contains($e['body'], $root) && !str_contains($e['body'], 'Stack trace'), 'error pages reveal no paths or stack traces');
     // cookies
     $cookie = (new Client($app->base, 'fresh', sys_get_temp_dir()))->req('GET', '/login'); t_ok(!str_contains($cookie['head'], $CH[1]['token']) && stripos($cookie['head'], 'HttpOnly') !== false, 'the session cookie is HttpOnly and carries no credential');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 18
+$test(18, 'Admin can permanently delete one conversation without deleting its contact or other chats', 'auto', function () use ($app, &$CH, $C, $convId, $all, $one) {
+    $conversationId = $convId($CH[1]['id'], $C['alice']);
+    $otherConversationId = $convId($CH[2]['id'], $C['alice']);
+    $contactId = (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$conversationId]);
+    $paths = array_column($all('SELECT mm.storage_path FROM message_media mm JOIN messages m ON m.id=mm.message_id WHERE m.conversation_id=? AND mm.storage_path IS NOT NULL', [$conversationId]), 'storage_path');
+    $messageCount = (int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$conversationId]);
+    $noteCount = (int)$one('SELECT COUNT(*) FROM internal_notes WHERE conversation_id=?', [$conversationId]);
+    t_ok($messageCount > 0 && $noteCount > 0 && count($paths) > 0, 'fixture contains messages, notes and uploaded media');
+
+    $r = $app->api('/api/conversations/delete', ['conversation_id' => $conversationId]);
+    t_ok(($r['json']['ok'] ?? false) === true, 'Admin can delete a conversation');
+    t_ok((int)$one('SELECT COUNT(*) FROM conversations WHERE id=?', [$conversationId]) === 0
+        && (int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$conversationId]) === 0
+        && (int)$one('SELECT COUNT(*) FROM internal_notes WHERE conversation_id=?', [$conversationId]) === 0
+        && (int)$one('SELECT COUNT(*) FROM conversation_assignments WHERE conversation_id=?', [$conversationId]) === 0,
+        'conversation and linked database history are purged');
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts WHERE id=?', [$contactId]) === 1
+        && (int)$one('SELECT COUNT(*) FROM conversations WHERE id=? AND contact_id=?', [$otherConversationId, $contactId]) === 1,
+        'contact and its conversation on another channel remain');
+    $filesRemain = false;
+    foreach ($paths as $path) if (\App\Services\MediaService::absolute($path)) $filesRemain = true;
+    t_ok(!$filesRemain, 'local media files are removed from storage');
 });
 
 // ====================================================== run ======================================================

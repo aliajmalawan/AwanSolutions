@@ -77,6 +77,7 @@ return [
     ['GET',  '/api/unread',        [ChatController::class, 'unread'],        $auth],
     ['GET',  '/api/messages',      [ChatController::class, 'messages'],      $auth],
     ['GET',  '/api/statuses',      [ChatController::class, 'statuses'],      $auth],
+    ['POST', '/api/conversations/delete', [ChatController::class, 'deleteConversation'], $auth],
     ['GET',  '/api/templates',     [ChatController::class, 'templates'],     $perm('conversations.reply')],
     ['GET',  '/api/agents',        [ChatController::class, 'agents'],        $perm('conversations.assign')],
     ['POST', '/api/send',          [ChatController::class, 'send'],          $perm('conversations.reply')],

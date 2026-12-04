@@ -69,6 +69,7 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
         <button class="btn btn-sm btn-outline-warning" id="followBtn" title="Mark for follow-up"><i class="fa-solid fa-flag"></i> <span class="d-none d-xxl-inline" id="followTxt">Follow-up</span></button>
         <button class="btn btn-sm btn-success" id="resolveBtn" title="Mark resolved"><i class="fa-solid fa-circle-check"></i> <span class="d-none d-xxl-inline">Resolve</span></button>
         <button class="btn btn-sm btn-outline-success d-none" id="reopenBtn" title="Reopen conversation"><i class="fa-solid fa-rotate-left"></i> <span class="d-none d-xxl-inline">Reopen</span></button>
+        <button class="btn btn-sm btn-outline-danger d-none" id="deleteConversationBtn" title="Permanently delete conversation"><i class="fa-solid fa-trash"></i> <span class="d-none d-xxl-inline">Delete</span></button>
       </div>
       <div class="chat-msgs" id="msgs"></div>
       <div class="window-closed d-none" id="windowBar">

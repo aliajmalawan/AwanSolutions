@@ -22,6 +22,7 @@ class ChatController
             'caps' => [ // drives which controls the inbox shows; the server re-checks every action
                 'reply' => can('conversations.reply'), 'attach' => can('conversations.attach'), 'note' => can('conversations.note'),
                 'resolve' => can('conversations.resolve'), 'assign' => can('conversations.assign'),
+                'delete' => in_array(auth_user()['role'], ['super_admin', 'admin'], true),
             ],
         ]);
     }
@@ -276,6 +277,47 @@ class ChatController
         $this->systemNote($conv['id'], $status === 'closed' ? 'marked the conversation resolved' : ($conv['status'] === 'closed' ? 'reopened the conversation' : "set the status to $status"));
         \App\Services\AuditService::log('conversation.status', 'conversation', (int)$conv['id'], $status);
         json_out(['ok' => true]);
+    }
+
+    /** Permanently purge a conversation and its local history. Contacts and other conversations remain intact. */
+    public function deleteConversation(): void
+    {
+        if (!in_array(auth_user()['role'], ['super_admin', 'admin'], true)) {
+            json_out(['ok' => false, 'error' => 'Only Admins and Super Admins can delete conversations.'], 403);
+        }
+        $conv = $this->conv();
+        $pdo = db();
+        $paths = db_transaction(function () use ($pdo, $conv) {
+            $lock = $pdo->prepare('SELECT id FROM conversations WHERE id=? FOR UPDATE');
+            $lock->execute([$conv['id']]);
+            if (!$lock->fetchColumn()) return null;
+
+            $st = $pdo->prepare('SELECT mm.storage_path FROM message_media mm JOIN messages m ON m.id=mm.message_id
+                                 WHERE m.conversation_id=? AND mm.storage_path IS NOT NULL');
+            $st->execute([$conv['id']]);
+            $mediaPaths = array_column($st->fetchAll(), 'storage_path');
+
+            $pdo->prepare('DELETE FROM messages WHERE conversation_id=?')->execute([$conv['id']]);
+            $del = $pdo->prepare('DELETE FROM conversations WHERE id=?');
+            $del->execute([$conv['id']]);
+            if ($del->rowCount() !== 1) throw new \RuntimeException('Conversation could not be deleted.');
+            return $mediaPaths;
+        });
+        if ($paths === null) json_out(['ok' => false, 'error' => 'Conversation not found.'], 404);
+
+        $cleanupFailed = false;
+        foreach (array_unique($paths) as $relativePath) {
+            $absolutePath = MediaService::absolute((string)$relativePath);
+            if ($absolutePath && is_file($absolutePath) && !@unlink($absolutePath)) $cleanupFailed = true;
+        }
+        AuditService::log('conversation.delete', 'conversation', (int)$conv['id'], 'channel ' . (int)$conv['channel_id']);
+        \App\Services\RealtimePublisher::publish('inbox', [
+            'event' => 'conversation.deleted', 'conversation_id' => (int)$conv['id'], 'channel_id' => (int)$conv['channel_id'],
+        ]);
+        json_out([
+            'ok' => true,
+            'warning' => $cleanupFailed ? 'Conversation deleted, but some stored media files could not be removed.' : null,
+        ]);
     }
 
     /** Mark / clear "needs follow-up" on a conversation. */

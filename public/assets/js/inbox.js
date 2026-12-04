@@ -5,9 +5,10 @@
   const root = $('inbox');
   const ME = +root.dataset.me;
   // What this role may do (server re-checks every action; this only hides controls that would be refused).
-  const CAP = Object.fromEntries(['reply', 'attach', 'note', 'resolve', 'assign'].map(k => [k, root.dataset[k] === '1']));
+  const CAP = Object.fromEntries(['reply', 'attach', 'note', 'resolve', 'assign', 'delete'].map(k => [k, root.dataset[k] === '1']));
   const hideIf = (id, cond) => $(id).classList.toggle('d-none', cond);
   hideIf('assignSel', !CAP.assign); hideIf('teamSel', !CAP.assign); hideIf('statusSel', !CAP.resolve); hideIf('transferBtn', !CAP.assign); hideIf('resolveBtn', !CAP.resolve);
+  hideIf('deleteConversationBtn', !CAP.delete);
   hideIf('attachBtn', !CAP.attach); hideIf('emojiBtn', !CAP.reply && !CAP.note); hideIf('tplBtn', !CAP.reply); hideIf('sendBtn', !CAP.reply); hideIf('noteBtn', !CAP.note);
   hideIf('composer', !CAP.reply && !CAP.note);
 
@@ -312,6 +313,30 @@
   });
   $('resolveBtn').addEventListener('click', () => setStatus('closed'));
   $('reopenBtn').addEventListener('click', () => setStatus('open'));
+  $('deleteConversationBtn').addEventListener('click', async () => {
+    if (!st.convId || !st.conv || !CAP.delete) return;
+    const confirmed = await App.confirm({
+      title: 'Permanently delete conversation?',
+      text: `Delete ${st.conv.name} and its local messages, notes, and uploaded media? This cannot be undone. Messages already delivered in WhatsApp cannot be recalled.`,
+      ok: 'Delete conversation',
+    });
+    if (!confirmed) return;
+    const id = st.convId;
+    $('deleteConversationBtn').disabled = true;
+    try {
+      const r = await api('/api/conversations/delete', { method: 'POST', json: { conversation_id: id } });
+      st.convId = 0; st.conv = null; st.lastId = 0; st.lastNote = 0; renderedMsgs = [];
+      $('msgs').innerHTML = ''; $('chatPane').classList.add('d-none'); $('chatPane').style.display = 'none';
+      $('chatEmpty').style.display = ''; root.classList.remove('chat-open');
+      history.replaceState(null, '', location.pathname);
+      await loadList();
+      toast(r.warning || 'Conversation permanently deleted.', r.warning ? 'warning' : 'success');
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      $('deleteConversationBtn').disabled = false;
+    }
+  });
 
   // ---------- transfer ----------
   const transferModal = new bootstrap.Modal($('transferModal'));
