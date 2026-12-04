@@ -27,7 +27,7 @@ foreach (array_slice($argv, 1) as $a) {
 set_time_limit(0);
 
 // ====================================================== environment ======================================================
-require $root . '/app/helpers.php';                      // env() — to read the DB account from .env / environment
+require_once $root . '/app/bootstrap.php';                  // env(), autoloader — to read the DB account from .env / environment
 $dbBase = (string)env('DB_NAME', 'awan_solutions');
 $dbName = preg_replace('/[^A-Za-z0-9_]/', '', $dbBase) . '_acceptance';
 $rand = fn(int $n = 24) => bin2hex(random_bytes($n));
@@ -167,8 +167,8 @@ $CH = [
     2 => ['name' => 'Support Line', 'pnid' => '100000000000002', 'waba' => '200000000000002', 'display' => '+92 300 0000002', 'token' => 'EAAT2' . $rand(20) . 'BE2B', 'color' => '#E7A410'],
 ];
 $C = ['alice' => '923001110001', 'bob' => '923001110002', 'carol' => '923001110003'];
-$adminEmail = 'admin@acceptance.test'; $adminPass = 'Tr1cky-Admin-Pass-2026!';
-$agentPass = 'Rotor-Agent-Pass-2026!zq';
+$adminEmail = 'admin@acceptance.test'; $adminPass = 'Tr1cky-Owl-Pass-2026!';
+$agentPass = 'Rotor-Desk-Pass-2026!zq';
 $app = new Client($appBase, 'admin', $tmp);
 $ids = []; // channel ids, conversation ids, user ids filled in by the tests
 $reg = fn(array $c) => $mock('register', ['pnid' => $c['pnid'], 'token' => $c['token'], 'waba' => $c['waba'], 'display' => $c['display'], 'name' => $c['name']]);
@@ -633,7 +633,7 @@ $test(17, 'API credentials are never exposed in the frontend', 'auto', function 
     // error pages in production mode do not reveal configuration
     $e = $app->get('/this-page-does-not-exist'); t_ok($e['code'] === 404 && !str_contains($e['body'], $root) && !str_contains($e['body'], 'Stack trace'), 'error pages reveal no paths or stack traces');
     // cookies
-    $cookie = $app->req('GET', '/login'); t_ok(!str_contains($cookie['head'], $CH[1]['token']) && stripos($cookie['head'], 'HttpOnly') !== false, 'the session cookie is HttpOnly and carries no credential');
+    $cookie = (new Client($app->base, 'fresh', sys_get_temp_dir()))->req('GET', '/login'); t_ok(!str_contains($cookie['head'], $CH[1]['token']) && stripos($cookie['head'], 'HttpOnly') !== false, 'the session cookie is HttpOnly and carries no credential');
 });
 
 // ====================================================== run ======================================================

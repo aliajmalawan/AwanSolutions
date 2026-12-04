@@ -252,3 +252,7 @@ System Settings (permission `system.manage`) is one page with a section per topi
 | Notifications | company switches for sound, desktop alerts and the unread count in the tab title; each person opts in/out of sound and desktop alerts from the bell menu (stored in their browser). Email notifications are not included (the app sends no email). |
 
 Changing the time zone changes how times are shown and when business hours apply; timestamps already stored are not rewritten.
+
+## Acceptance tests
+
+`php tests/acceptance.php` runs the 17 acceptance criteria against a throw-away database and a Graph API test double. Live-Meta checks are in `docs/ACCEPTANCE.md`.
