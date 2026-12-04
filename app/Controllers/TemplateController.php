@@ -24,11 +24,10 @@ class TemplateController
                 $facets[$col] = db()->query("
             SELECT DISTINCT $col
             FROM message_templates
-            WHERE channel_id IN ($in)
-            AND is_hidden = 0
-            AND $col IS NOT NULL
-            AND $col <> ''
-            ORDER BY $col
+WHERE channel_id IN ($in)
+AND is_hidden = 0
+AND status != 'Deleted'
+ORDER BY id DESC
         ")->fetchAll(\PDO::FETCH_COLUMN);
             }
             $where = ["t.channel_id IN ($in)"]; $args = [];
