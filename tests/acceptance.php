@@ -212,10 +212,19 @@ $test(1, 'Admin can log in', 'auto', function () use ($app, $appBase, $tmp, $set
     $pdo->prepare("INSERT INTO users (name,email,password,role_id,status) VALUES (?,?,?,(SELECT id FROM roles WHERE name='super_admin'),'active')")
         ->execute(['Protected Super Admin', 'admin@awansolutions.pk', password_hash('Protected-Test-Pass-2026!', PASSWORD_DEFAULT)]);
     $protectedId = (int)$pdo->lastInsertId();
+    $update = $app->form('/agents/update', ['id' => $protectedId, 'name' => 'Changed Name', 'email' => 'admin@awansolutions.pk', 'role' => 'agent', 'status' => 'disabled']);
+    $toggle = $app->form('/agents/toggle', ['id' => $protectedId]);
     $delete = $app->form('/agents/delete', ['id' => $protectedId]);
-    t_ok($delete['code'] === 302 && (int)$one('SELECT COUNT(*) FROM users WHERE id=?', [$protectedId]) === 1,
-        'even a Super Admin cannot delete admin@awansolutions.pk');
-    t_ok(!str_contains($app->get('/agents')['body'], '/agents/delete'), 'the protected account has no Delete button');
+    $protectedRow = $pdo->prepare("SELECT u.name,u.status,r.name AS role FROM users u JOIN roles r ON r.id=u.role_id WHERE u.id=?");
+    $protectedRow->execute([$protectedId]); $protectedRow = $protectedRow->fetch(PDO::FETCH_ASSOC);
+    t_ok($update['code'] === 302 && $toggle['code'] === 302 && $delete['code'] === 302
+        && $protectedRow === ['name' => 'Protected Super Admin', 'status' => 'active', 'role' => 'super_admin'],
+        'no user-management endpoint can edit, deactivate or delete admin@awansolutions.pk');
+    $agentsPage = $app->get('/agents')['body'];
+    preg_match('/<tr\\b[^>]*>.*?admin@awansolutions\\.pk.*?<\\/tr>/s', $agentsPage, $protectedHtml);
+    t_ok(isset($protectedHtml[0]) && !str_contains($protectedHtml[0], 'data-mode="edit')
+        && !str_contains($protectedHtml[0], '/agents/delete') && !str_contains($protectedHtml[0], '/agents/toggle')
+        && str_contains($protectedHtml[0], 'Protected account'), 'the protected account has no edit, deactivate or delete controls');
     $pdo->prepare('DELETE FROM users WHERE id=?')->execute([$protectedId]);
 });
 

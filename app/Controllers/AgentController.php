@@ -8,6 +8,7 @@ use App\Services\AuditService;
  * Users (all four roles), teams, and the role/permission matrix.
  * Rule: you can only create, edit, deactivate or delete users whose role you are allowed to manage
  * (Super Admin → anyone; Admin → agents). Nobody can lock themselves out or remove the last Super Admin.
+ * The configured primary Super Admin is protected from account-management changes.
  */
 class AgentController
 {
@@ -73,6 +74,10 @@ class AgentController
         if (!$d) redirect('/agents');
         $target = $this->target($id);
         $me = auth_user();
+        if ($this->isProtectedAccount($target)) {
+            flash('danger', 'This Super Admin account is protected and cannot be edited.');
+            redirect('/agents');
+        }
         $self = $id === $me['id'];
 
         if ($self) {
@@ -113,6 +118,10 @@ class AgentController
         $id = (int)input('id');
         $target = $this->target($id);
         $me = auth_user();
+        if ($this->isProtectedAccount($target)) {
+            flash('danger', 'This Super Admin account is protected and cannot be deactivated.');
+            redirect('/agents');
+        }
         if ($id === $me['id']) { flash('danger', 'You cannot deactivate your own account.'); redirect('/agents'); }
         if (!Permissions::canManageRole($me['role'], $target['role'])) abort(403);
         $new = $target['status'] === 'active' ? 'disabled' : 'active';
@@ -130,7 +139,7 @@ class AgentController
         $id = (int)input('id');
         $target = $this->target($id);
         $me = auth_user();
-        if (strcasecmp(trim($target['email']), self::PROTECTED_SUPER_ADMIN_EMAIL) === 0) {
+        if ($this->isProtectedAccount($target)) {
             flash('danger', 'This Super Admin account is protected and cannot be deleted.');
             redirect('/agents');
         }
@@ -218,6 +227,11 @@ class AgentController
         $st = db()->prepare("SELECT COUNT(*) FROM users u JOIN roles r ON r.id=u.role_id WHERE r.name='super_admin' AND u.status='active' AND u.id<>?");
         $st->execute([$exceptId]);
         return (int)$st->fetchColumn();
+    }
+
+    private function isProtectedAccount(array $target): bool
+    {
+        return strcasecmp(trim($target['email']), self::PROTECTED_SUPER_ADMIN_EMAIL) === 0;
     }
 
     private function payload(): ?array

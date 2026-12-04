@@ -43,6 +43,9 @@ $roleBadge = ['super_admin' => 'warning', 'admin' => 'primary', 'manager' => 'pr
             <?php if ($a['status'] === 'active'): ?><span class="small text-muted ms-1 text-capitalize"><?= e($a['live_presence']) ?></span><?php endif; ?></td>
         <td class="small text-muted hide-xs"><?= e($a['last_login_at'] ?: 'never') ?><?= $a['last_login_ip'] ? '<div>' . e($a['last_login_ip']) . '</div>' : '' ?></td>
         <td class="text-end text-nowrap">
+          <?php if ($protectedAccount): ?>
+          <span class="badge text-bg-light border text-muted">Protected account</span>
+          <?php else: ?>
           <?php if ($manage || ($self && can('users.manage'))): ?>
           <button class="btn btn-sm btn-outline-primary" title="Edit" data-bs-toggle="modal" data-bs-target="#agModal" data-mode="edit" data-self="<?= $self ? 1 : 0 ?>"
             data-agent='<?= e(json_encode(array_diff_key($a, ['channel_ids' => 1, 'team_ids' => 1, 'last_login_at' => 1, 'last_login_ip' => 1, 'live_presence' => 1]))) ?>'><i class="fa-solid fa-pencil"></i></button>
@@ -52,7 +55,6 @@ $roleBadge = ['super_admin' => 'warning', 'admin' => 'primary', 'manager' => 'pr
                 data-confirm-title="<?= $a['status'] === 'active' ? 'Deactivate user?' : 'Activate user?' ?>" data-confirm-ok="<?= $a['status'] === 'active' ? 'Deactivate' : 'Activate' ?>">
             <?= csrf_field() ?><input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
             <button class="btn btn-sm btn-outline-<?= $a['status'] === 'active' ? 'secondary' : 'success' ?>" title="<?= $a['status'] === 'active' ? 'Deactivate' : 'Activate' ?>"><i class="fa-solid fa-<?= $a['status'] === 'active' ? 'user-slash' : 'user-check' ?>"></i></button></form>
-          <?php if (!$protectedAccount): ?>
             <form class="d-inline" method="post" action="<?= url('/agents/delete') ?>" data-confirm="<?= e($a['name']) ?> will be deleted and their chats become unassigned." data-confirm-title="Delete user?" data-confirm-ok="Delete">
               <?= csrf_field() ?><input type="hidden" name="id" value="<?= (int)$a['id'] ?>">
               <button class="btn btn-sm btn-outline-danger" title="Delete"><i class="fa-solid fa-trash"></i></button></form>
