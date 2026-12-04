@@ -677,6 +677,7 @@ $test(17, 'API credentials are never exposed in the frontend', 'auto', function 
 
 // ---------------------------------------------------------------------------------------------------- TEST 18
 $test(18, 'Admin can permanently delete one conversation without deleting its contact or other chats', 'auto', function () use ($app, &$CH, $C, $convId, $all, $one) {
+    t_ok(str_contains($app->get('/inbox')['body'], 'id="deleteConversationBtn"') && str_contains($app->get('/inbox')['body'], 'data-delete="1"'), 'the inbox page gives the admin the Delete button (data-delete="1")');
     $conversationId = $convId($CH[1]['id'], $C['alice']);
     $otherConversationId = $convId($CH[2]['id'], $C['alice']);
     $contactId = (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$conversationId]);

@@ -26,7 +26,16 @@ date_default_timezone_set(env('APP_TIMEZONE', 'Asia/Karachi'));
 
 function e($v): string { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
 
-function asset(string $p): string { return rtrim(env('APP_URL', ''), '/') . '/assets/' . ltrim($p, '/'); }
+/** Asset URL with a version (file modification time) so browsers fetch fresh JS/CSS after every deployment. */
+function asset(string $p): string {
+    $p = ltrim($p, '/');
+    $v = '';
+    foreach (array_filter([defined('APP_ROOT') ? APP_ROOT . '/public' : null, $_SERVER['DOCUMENT_ROOT'] ?? null, dirname(__DIR__) . '/public']) as $root) {
+        $f = rtrim((string)$root, '/\\') . '/assets/' . $p;
+        if (is_file($f)) { $v = '?v=' . filemtime($f); break; }
+    }
+    return rtrim(env('APP_URL', ''), '/') . '/assets/' . $p . $v;
+}
 
 function redirect(string $to): never { header('Location: ' . rtrim(env('APP_URL', ''), '/') . $to); exit; }
 
