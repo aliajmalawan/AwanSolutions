@@ -320,6 +320,44 @@ class ChatController
         ]);
     }
 
+    /**
+     * Clear the chat HISTORY only: removes the messages (and their stored media) and the notes shown in the thread,
+     * but keeps the conversation itself: contact, channel, assignment, team, status and the 24-hour window (last_inbound_at).
+     */
+    public function clearMessages(): void
+    {
+        if (!in_array(auth_user()['role'], ['super_admin', 'admin'], true)) {
+            json_out(['ok' => false, 'error' => 'Only Admins and Super Admins can clear chat history.'], 403);
+        }
+        $conv = $this->conv();
+        $pdo = db();
+        $result = db_transaction(function () use ($pdo, $conv) {
+            $lock = $pdo->prepare('SELECT id FROM conversations WHERE id=? FOR UPDATE');
+            $lock->execute([$conv['id']]);
+            if (!$lock->fetchColumn()) return null;
+
+            $st = $pdo->prepare('SELECT mm.storage_path FROM message_media mm JOIN messages m ON m.id=mm.message_id
+                                 WHERE m.conversation_id=? AND mm.storage_path IS NOT NULL');
+            $st->execute([$conv['id']]);
+            $paths = array_column($st->fetchAll(), 'storage_path');
+
+            $dm = $pdo->prepare('DELETE FROM messages WHERE conversation_id=?'); $dm->execute([$conv['id']]);   // media rows and status logs cascade
+            $pdo->prepare('DELETE FROM internal_notes WHERE conversation_id=?')->execute([$conv['id']]);
+            $pdo->prepare("UPDATE conversations SET last_message_preview='', unread_count=0, follow_up_at=NULL, follow_up_reason=NULL WHERE id=?")->execute([$conv['id']]);
+            return ['paths' => $paths, 'count' => $dm->rowCount()];
+        });
+        if ($result === null) json_out(['ok' => false, 'error' => 'Conversation not found.'], 404);
+
+        $cleanupFailed = false;
+        foreach (array_unique($result['paths']) as $rel) {
+            $abs = MediaService::absolute((string)$rel);
+            if ($abs && is_file($abs) && !@unlink($abs)) $cleanupFailed = true;
+        }
+        $this->systemNote((int)$conv['id'], 'cleared the chat history');   // one visible trace of who emptied the thread
+        AuditService::log('conversation.clear', 'conversation', (int)$conv['id'], $result['count'] . ' message(s) removed');
+        \App\Services\RealtimePublisher::publish('inbox', ['event' => 'conversation.cleared', 'conversation_id' => (int)$conv['id'], 'channel_id' => (int)$conv['channel_id']]);
+        json_out(['ok' => true, 'removed' => $result['count'], 'warning' => $cleanupFailed ? 'Chat cleared, but some stored media files could not be removed.' : null]);
+    }
     /** Mark / clear "needs follow-up" on a conversation. */
     public function setFollowUp(): void
     {

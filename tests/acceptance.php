@@ -701,6 +701,26 @@ $test(18, 'Admin can permanently delete one conversation without deleting its co
     t_ok(!$filesRemain, 'local media files are removed from storage');
 });
 
+// ---------------------------------------------------------------------------------------------------- EXTRA: clear chat history
+$test(19, 'Admin can clear the messages of a chat while the chat itself stays', 'auto', function () use ($app, &$CH, &$ids, $C, $convId, $all, $one, $root) {
+    $cv = $convId($CH[2]['id'], $C['bob']); $other = $convId($CH[1]['id'], $C['alice']);
+    $before = $all('SELECT assigned_agent_id, status, last_inbound_at FROM conversations WHERE id=?', [$cv])[0];
+    $otherMsgs = (int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$other]);
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$cv]) > 0, 'the chat has messages before clearing');
+    $a = $ids['c2']->api('/api/conversations/clear', ['conversation_id' => $cv]);
+    t_ok($a['code'] === 403, 'an agent cannot clear a chat');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$cv]) > 0, '… and nothing was removed');
+    $r = $app->api('/api/conversations/clear', ['conversation_id' => $cv]);
+    t_ok(($r['json']['ok'] ?? false) === true, 'the admin can clear it');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$cv]) === 0, 'all messages are gone');
+    t_ok((int)$one('SELECT COUNT(*) FROM internal_notes WHERE conversation_id=?', [$cv]) === 1, 'old notes are gone; one note records who cleared the chat');
+    t_ok((int)$one('SELECT COUNT(*) FROM conversations WHERE id=?', [$cv]) === 1, 'the conversation still exists');
+    $after = $all('SELECT assigned_agent_id, status, last_inbound_at, unread_count FROM conversations WHERE id=?', [$cv])[0];
+    t_ok($after['assigned_agent_id'] === $before['assigned_agent_id'] && $after['status'] === $before['status'] && $after['last_inbound_at'] === $before['last_inbound_at'] && (int)$after['unread_count'] === 0, 'assignment, status and the 24-hour window are unchanged; unread is reset');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$other]) === $otherMsgs, 'other chats keep their messages');
+    t_ok((int)$one('SELECT COUNT(*) FROM audit_logs WHERE action="conversation.clear"') === 1, 'the action is audit-logged');
+    t_ok(($app->json('/api/messages?conversation_id=' . $cv)['ok'] ?? false) === true, 'the chat still opens (empty thread)');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

@@ -8,7 +8,7 @@
   const CAP = Object.fromEntries(['reply', 'attach', 'note', 'resolve', 'assign', 'delete'].map(k => [k, root.dataset[k] === '1']));
   const hideIf = (id, cond) => $(id).classList.toggle('d-none', cond);
   hideIf('assignSel', !CAP.assign); hideIf('teamSel', !CAP.assign); hideIf('statusSel', !CAP.resolve); hideIf('transferBtn', !CAP.assign); hideIf('resolveBtn', !CAP.resolve);
-  hideIf('deleteConversationBtn', !CAP.delete);
+  hideIf('deleteConversationBtn', !CAP.delete); hideIf('clearChatBtn', !CAP.delete);
   hideIf('attachBtn', !CAP.attach); hideIf('emojiBtn', !CAP.reply && !CAP.note); hideIf('tplBtn', !CAP.reply); hideIf('sendBtn', !CAP.reply); hideIf('noteBtn', !CAP.note);
   hideIf('composer', !CAP.reply && !CAP.note);
 
@@ -313,6 +313,26 @@
   });
   $('resolveBtn').addEventListener('click', () => setStatus('closed'));
   $('reopenBtn').addEventListener('click', () => setStatus('open'));
+  $('clearChatBtn').addEventListener('click', async () => {
+    if (!st.convId || !st.conv || !CAP.delete) return;
+    const confirmed = await App.confirm({
+      title: 'Clear all messages in this chat?',
+      text: `Remove every message, attachment and note from the chat with ${st.conv.name}? The chat itself, its assignment and status stay. This cannot be undone, and messages already delivered in WhatsApp cannot be recalled.`,
+      ok: 'Clear messages',
+    });
+    if (!confirmed) return;
+    $('clearChatBtn').disabled = true;
+    try {
+      const r = await api('/api/conversations/clear', { method: 'POST', json: { conversation_id: st.convId } });
+      st.lastId = 0; st.lastNote = 0; renderedMsgs = []; $('msgs').innerHTML = '';
+      await pollThread(); loadList();
+      toast(r.warning || `Chat cleared (${r.removed} message${r.removed === 1 ? '' : 's'} removed).`, r.warning ? 'warning' : 'success');
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      $('clearChatBtn').disabled = false;
+    }
+  });
   $('deleteConversationBtn').addEventListener('click', async () => {
     if (!st.convId || !st.conv || !CAP.delete) return;
     const confirmed = await App.confirm({
