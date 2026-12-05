@@ -255,4 +255,4 @@ Changing the time zone changes how times are shown and when business hours apply
 
 ## Acceptance tests
 
-`php tests/acceptance.php` runs the acceptance criteria against a throw-away database and Graph API/n8n test doubles. Live-Meta checks are in `docs/ACCEPTANCE.md`; n8n configuration and deployment steps are in `docs/N8N.md`.
+`php tests/acceptance.php` runs the acceptance criteria against a throw-away database and Graph API/n8n test doubles. Live-Meta checks are in `docs/ACCEPTANCE.md`. Configure `N8N_WEBHOOK_URL` and `N8N_WEBHOOK_SECRET` on the PHP server; the secret must match the n8n Header Auth credential using `X-Awan-Signature`. See `docs/N8N.md` for the event contract and deployment steps.
