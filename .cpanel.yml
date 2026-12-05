@@ -1,0 +1,26 @@
+---
+deployment:
+  tasks:
+    - |
+      /bin/sh -eu -c '
+      SRC=/home/maliksol/awan-inbox-deploy
+      DEST=/home/maliksol/inbox.maliksolution.com
+
+      test "$(cd "$SRC" && pwd -P)" != "$(cd "$DEST" && pwd -P)"
+      test -f "$SRC/app/Services/N8nService.php"
+      test -f "$DEST/.env"
+      test -d "$DEST/storage"
+      test -f "$DEST/.htaccess"
+      test -f "$DEST/public/.htaccess"
+
+      /bin/cp -p "$SRC/app/Controllers/ChannelController.php" "$SRC/app/Controllers/ChatController.php" "$SRC/app/Controllers/N8nController.php" "$DEST/app/Controllers/"
+      /bin/cp -p "$SRC/app/Services/AutomationService.php" "$SRC/app/Services/ConversationService.php" "$SRC/app/Services/N8nService.php" "$DEST/app/Services/"
+      /bin/cp -p "$SRC/app/helpers.php" "$DEST/app/"
+      /bin/cp -p "$SRC/cron/process_webhooks.php" "$DEST/cron/"
+      /bin/cp -p "$SRC/database/migrations/012_n8n_integration.php" "$DEST/database/migrations/"
+      /bin/cp -p "$SRC/database/rollback/012_n8n_integration_down.sql" "$DEST/database/rollback/"
+      /bin/cp -p "$SRC/routes/web.php" "$DEST/routes/"
+      /bin/cp -p "$SRC/resources/views/channels/index.php" "$DEST/resources/views/channels/"
+      /bin/cp -p "$SRC/public/index.php" "$DEST/public/"
+      /bin/cp -p "$SRC/public/webhooks/whatsapp.php" "$DEST/public/webhooks/"
+      '

@@ -188,6 +188,12 @@ customer's last message; use **Templates** afterwards — sync them per number f
 2. Upload the new `awan-inbox.zip` over `awan-inbox/` **without deleting `.env` or `storage/`**, and the public zip over the document root.
 3. `php database/migrate.php` · `php bin/preflight.php`.
 
+### cPanel Git deployment
+
+The root `.cpanel.yml` is configured for a **separate staging checkout** at `/home/maliksol/awan-inbox-deploy` and a live single-folder installation at `/home/maliksol/inbox.maliksolution.com`. Adjust both paths before using it on another account. Do not configure cPanel to check out Git directly into the live document root: Git updates the checkout before deployment tasks run, so an allowlist in `.cpanel.yml` cannot constrain that checkout.
+
+The deployment task copies only the listed n8n integration PHP/SQL files into the live application. It does not delete files, copy `.env`, `storage/`, or either `.htaccess`, or run migrations. The allowlisted application files are updated in place, so deploy during a maintenance window. Apply migration 012 separately, after a database backup and review; never add it as a cPanel deployment task.
+
 ## 12. Troubleshooting
 
 | Symptom | Check |
