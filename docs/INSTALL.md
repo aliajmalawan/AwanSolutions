@@ -190,9 +190,9 @@ customer's last message; use **Templates** afterwards — sync them per number f
 
 ### cPanel Git deployment
 
-The root `.cpanel.yml` is configured for a **separate staging checkout** at `/home/maliksol/awan-inbox-deploy` and a live single-folder installation at `/home/maliksol/inbox.maliksolution.com`. Adjust both paths before using it on another account. Do not configure cPanel to check out Git directly into the live document root: Git updates the checkout before deployment tasks run, so an allowlist in `.cpanel.yml` cannot constrain that checkout.
+The current cPanel layout places the Git checkout and live single-folder application together at `/home/maliksol/inbox.maliksolution.com`. The root `.cpanel.yml` intentionally fails closed after checking that the checkout, `.env`, storage directory, protection files, and reviewed n8n file allowlist exist. It performs no copies and runs no migrations.
 
-The deployment task copies only the listed n8n integration PHP/SQL files into the live application. It does not delete files, copy `.env`, `storage/`, or either `.htaccess`, or run migrations. The allowlisted application files are updated in place, so deploy during a maintenance window. Apply migration 012 separately, after a database backup and review; never add it as a cPanel deployment task.
+This is not an automated deployment: cPanel updates the Git checkout **before** it runs `.cpanel.yml`. Therefore the task cannot prevent that earlier checkout from overwriting or deleting tracked files, including `.htaccess` files or tracked files in `storage/`; failing afterward cannot roll those changes back. `.env` is ignored by Git, but that does not make the rest of the live tree safe. Keep automated cPanel deployment disabled unless this limitation is accepted or the deployment topology changes. Apply migration 012 separately, after a database backup and review; never add it as a cPanel deployment task.
 
 ## 12. Troubleshooting
 

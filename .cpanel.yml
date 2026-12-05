@@ -3,24 +3,53 @@ deployment:
   tasks:
     - |
       /bin/sh -eu -c '
-      SRC=/home/maliksol/awan-inbox-deploy
-      DEST=/home/maliksol/inbox.maliksolution.com
+      APP=/home/maliksol/inbox.maliksolution.com
 
-      test "$(cd "$SRC" && pwd -P)" != "$(cd "$DEST" && pwd -P)"
-      test -f "$SRC/app/Services/N8nService.php"
-      test -f "$DEST/.env"
-      test -d "$DEST/storage"
-      test -f "$DEST/.htaccess"
-      test -f "$DEST/public/.htaccess"
+      fail() {
+        printf "%s\n" "ERROR: $1" >&2
+        exit 1
+      }
 
-      /bin/cp -p "$SRC/app/Controllers/ChannelController.php" "$SRC/app/Controllers/ChatController.php" "$SRC/app/Controllers/N8nController.php" "$DEST/app/Controllers/"
-      /bin/cp -p "$SRC/app/Services/AutomationService.php" "$SRC/app/Services/ConversationService.php" "$SRC/app/Services/N8nService.php" "$DEST/app/Services/"
-      /bin/cp -p "$SRC/app/helpers.php" "$DEST/app/"
-      /bin/cp -p "$SRC/cron/process_webhooks.php" "$DEST/cron/"
-      /bin/cp -p "$SRC/database/migrations/012_n8n_integration.php" "$DEST/database/migrations/"
-      /bin/cp -p "$SRC/database/rollback/012_n8n_integration_down.sql" "$DEST/database/rollback/"
-      /bin/cp -p "$SRC/routes/web.php" "$DEST/routes/"
-      /bin/cp -p "$SRC/resources/views/channels/index.php" "$DEST/resources/views/channels/"
-      /bin/cp -p "$SRC/public/index.php" "$DEST/public/"
-      /bin/cp -p "$SRC/public/webhooks/whatsapp.php" "$DEST/public/webhooks/"
+      ROOT=$(git -C "$APP" rev-parse --show-toplevel 2>/dev/null) || fail "No Git checkout found at $APP."
+      [ "$ROOT" = "$APP" ] || fail "Git checkout resolved to an unexpected path: $ROOT"
+
+      [ -f "$APP/.env" ] || fail "The existing .env file is missing; refusing to continue."
+      for path in storage storage/branding storage/logs storage/media storage/queue
+      do
+        [ -d "$APP/$path" ] || fail "Required runtime-data directory is missing: $path"
+      done
+      for path in \
+        .htaccess \
+        public/.htaccess \
+        app/.htaccess \
+        cron/.htaccess \
+        database/.htaccess \
+        resources/.htaccess \
+        routes/.htaccess \
+        storage/.htaccess \
+        storage/media/.htaccess
+      do
+        [ -f "$APP/$path" ] || fail "Required existing protection file is missing: $path"
+      done
+
+      for path in \
+        app/Controllers/ChannelController.php \
+        app/Controllers/ChatController.php \
+        app/Controllers/N8nController.php \
+        app/Services/AutomationService.php \
+        app/Services/ConversationService.php \
+        app/Services/N8nService.php \
+        app/helpers.php \
+        cron/process_webhooks.php \
+        database/migrations/012_n8n_integration.php \
+        database/rollback/012_n8n_integration_down.sql \
+        routes/web.php \
+        resources/views/channels/index.php \
+        public/index.php \
+        public/webhooks/whatsapp.php
+      do
+        [ -f "$APP/$path" ] || fail "Reviewed integration allowlist file is missing: $path"
+      done
+
+      fail "Automatic deployment is disabled. cPanel updates this live Git checkout before running deployment tasks; this task cannot protect tracked .htaccess or storage files from that earlier update. No application files were copied or migrations run by this task."
       '
