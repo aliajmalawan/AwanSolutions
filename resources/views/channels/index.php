@@ -88,7 +88,13 @@ $ago = fn(?string $t) => $t ? fmt_datetime(($t)) : null;
         <td><span class="badge text-bg-<?= $wc ?>"><?= $wl ?></span>
           <div class="small text-muted"><?= $c['last_webhook_at'] ? 'Last message ' . e($ago($c['last_webhook_at'])) : 'No message received yet' ?></div>
           <?php if ($c['webhook_error']): ?><div class="small text-danger" style="max-width:220px"><?= e($c['webhook_error']) ?></div><?php endif; ?></td>
-        <td><span class="badge text-bg-<?= $c['status'] === 'active' ? 'success' : 'secondary' ?>"><?= e($c['status']) ?></span></td>
+        <td><span class="badge text-bg-<?= $c['status'] === 'active' ? 'success' : 'secondary' ?>"><?= e($c['status']) ?></span>
+          <?php if (isset($modes[$c['id']]) && $manage): ?>
+          <form class="d-flex gap-1 mt-1" method="post" action="<?= url('/channels/automation') ?>"><?= csrf_field() ?><input type="hidden" name="id" value="<?= (int)$c['id'] ?>">
+            <select name="mode" class="form-select form-select-sm" style="width:auto" title="Who answers new customer messages on this number" aria-label="Automation mode">
+              <?php foreach (['rules' => 'Rules (built-in)', 'ai' => 'AI (n8n)', 'off' => 'Off'] as $k => $label): ?><option value="<?= $k ?>"<?= $modes[$c['id']] === $k ? ' selected' : '' ?>><?= $label ?></option><?php endforeach; ?>
+            </select><button class="btn btn-sm btn-outline-secondary">Set</button></form>
+          <?php endif; ?></td>
         <td class="text-end text-nowrap">
           <?php if ($manage): ?>
           <button class="btn btn-sm btn-outline-success js-test" title="Test connection"><i class="fa-solid fa-plug-circle-check"></i> Test</button>

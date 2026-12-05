@@ -1,6 +1,6 @@
 <?php
 /**
- * ACCEPTANCE TESTS (part 18) — runs the 17 acceptance criteria against the real application.
+ * ACCEPTANCE TESTS (part 18) — runs the 22 acceptance criteria against the real application.
  *
  *   php tests/acceptance.php [--only=5,6] [--keep] [--mock-port=8097] [--app-port=8098]
  *
@@ -17,7 +17,7 @@
  */
 if (PHP_SAPI !== 'cli') exit;
 $root = realpath(__DIR__ . '/..');
-$opts = ['only' => null, 'keep' => false, 'mock' => 8097, 'app' => 8098];
+$opts = ['only' => null, 'keep' => false, 'mock' => 8097, 'app' => 8098, 'n8n' => 8099];
 foreach (array_slice($argv, 1) as $a) {
     if (str_starts_with($a, '--only=')) $opts['only'] = array_map('intval', explode(',', substr($a, 7)));
     elseif ($a === '--keep') $opts['keep'] = true;
@@ -34,6 +34,7 @@ $rand = fn(int $n = 24) => bin2hex(random_bytes($n));
 $secret = $rand(16); $verifyToken = $rand(12); $appKey = $rand(24);
 $tmp = sys_get_temp_dir() . '/awan_acceptance_' . $rand(4);
 mkdir($tmp . '/mock', 0775, true);
+$n8nBase = "http://127.0.0.1:{$opts['n8n']}"; $n8nSecret = $rand(24);
 $mockBase = "http://127.0.0.1:{$opts['mock']}"; $appBase = "http://127.0.0.1:{$opts['app']}";
 $env = array_merge(getenv(), [
     'APP_ENV' => 'testing', 'APP_URL' => $appBase, 'APP_KEY' => $appKey, 'APP_DEBUG' => 'false', 'FORCE_HTTPS' => 'false', 'TRUSTED_PROXIES' => '',
@@ -42,6 +43,7 @@ $env = array_merge(getenv(), [
     'META_APP_SECRET' => $secret, 'WEBHOOK_VERIFY_TOKEN' => $verifyToken, 'META_GRAPH_API_VERSION' => 'v21.0', 'META_APP_ID' => '',
     'WHATSAPP_APP_SECRET' => $secret, 'WHATSAPP_VERIFY_TOKEN' => $verifyToken,
     'GRAPH_API_BASE' => $mockBase, 'MOCK_STATE' => $tmp . '/mock', 'SETUP_KEY' => '',
+    'N8N_WEBHOOK_URL' => $n8nBase . '/hook', 'N8N_WEBHOOK_SECRET' => $n8nSecret,
 ]);
 foreach ($env as $k => $v) putenv("$k=$v");           // this process uses the same settings (to read the test DB, decrypt tokens)
 $php = PHP_BINARY;
@@ -88,8 +90,9 @@ $start = function (string $name, array $cmd) use (&$procs, $env, $root, $tmp) {
     if (!is_resource($p)) exit("cannot start $name\n"); $procs[$name] = $p;
 };
 $start('mock', [$php, '-S', "127.0.0.1:{$opts['mock']}", $root . '/tests/mock_graph.php']);
+$start('n8n', [$php, '-S', "127.0.0.1:{$opts['n8n']}", $root . '/tests/mock_n8n.php']);
 $start('app', [$php, '-S', "127.0.0.1:{$opts['app']}", $root . '/tests/router.php']);
-foreach ([$mockBase . '/__control/log', $appBase . '/login'] as $u) {
+foreach ([$mockBase . '/__control/log', $n8nBase . '/__control/log', $appBase . '/login'] as $u) {
     for ($i = 0, $up = false; $i < 60 && !$up; $i++) { $c = curl_init($u); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 2]); curl_exec($c); $up = curl_getinfo($c, CURLINFO_RESPONSE_CODE) > 0; curl_close($c); if (!$up) usleep(250000); }
     if (!$up) exit("server did not start: $u\n" . @file_get_contents("$tmp/app.err") . @file_get_contents("$tmp/mock.err") . "\n");
 }
@@ -140,6 +143,12 @@ $mock = function (string $act, ?array $j = null) use ($mockBase) {
     $c = curl_init("$mockBase/__control/$act"); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 10] + ($j !== null ? [CURLOPT_POST => 1, CURLOPT_POSTFIELDS => json_encode($j), CURLOPT_HTTPHEADER => ['Content-Type: application/json']] : []));
     $r = curl_exec($c); curl_close($c); return json_decode((string)$r, true);
 };
+$n8nControl = function (string $act, array $query = []) use ($n8nBase) {
+    $url = "$n8nBase/__control/$act" . ($query ? '?' . http_build_query($query) : '');
+    $c = curl_init($url); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 10]);
+    $r = curl_exec($c); curl_close($c); return json_decode((string)$r, true);
+};
+$n8nLog = fn() => $n8nControl('log');
 $mockLog = fn(int $from = 0) => array_slice($mock('log'), $from);
 $logCount = fn() => count($mock('log'));
 /** calls that really tried to send/upload something */
@@ -635,8 +644,8 @@ $test(16, 'Unauthorized agents cannot access restricted conversations', 'auto', 
 });
 
 // ---------------------------------------------------------------------------------------------------- TEST 17
-$test(17, 'API credentials are never exposed in the frontend', 'auto', function () use ($app, &$CH, &$ids, $secret, $verifyToken, $appKey, $setupKey, $all, $one, $root, $convId, $C, $env) {
-    $secrets = ['access token 1' => $CH[1]['token'], 'access token 2' => $CH[2]['token'], 'app secret' => $secret, 'verify token' => $verifyToken, 'APP_KEY' => $appKey, 'setup key' => $setupKey];
+$test(17, 'API credentials are never exposed in the frontend', 'auto', function () use ($app, &$CH, &$ids, $secret, $verifyToken, $appKey, $setupKey, $n8nSecret, $all, $one, $root, $convId, $C, $env) {
+    $secrets = ['access token 1' => $CH[1]['token'], 'access token 2' => $CH[2]['token'], 'app secret' => $secret, 'verify token' => $verifyToken, 'APP_KEY' => $appKey, 'setup key' => $setupKey, 'n8n Header Auth secret' => $n8nSecret];
     foreach ($all('SELECT encrypted_access_token e FROM whatsapp_channels') as $i => $r) $secrets['encrypted token blob ' . ($i + 1)] = $r['e'];
     if ($env['DB_PASS'] !== '' && strlen($env['DB_PASS']) >= 6) $secrets['DB password'] = $env['DB_PASS'];
     $cv1 = $convId($CH[1]['id'], $C['alice']); $cv2 = $convId($CH[2]['id'], $C['bob']);
@@ -721,6 +730,84 @@ $test(19, 'Admin can clear the messages of a chat while the chat itself stays', 
     t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$other]) === $otherMsgs, 'other chats keep their messages');
     t_ok((int)$one('SELECT COUNT(*) FROM audit_logs WHERE action="conversation.clear"') === 1, 'the action is audit-logged');
     t_ok(($app->json('/api/messages?conversation_id=' . $cv)['ok'] ?? false) === true, 'the chat still opens (empty thread)');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 20
+$test(20, 'n8n events are authenticated, retried and delivered from the outbox', 'auto', function () use ($app, &$CH, $customerWrites, $convId, $pdo, $one, $all, $worker, $n8nControl, $n8nLog) {
+    $n8nControl('reset');
+    $n8nControl('fail', ['n' => 1, 'code' => 503]);
+    $mode = $app->form('/channels/automation', ['id' => $CH[1]['id'], 'mode' => 'ai']);
+    t_ok($mode['code'] === 302, 'admin can enable n8n automation for one channel');
+
+    $phone = '923001110099';
+    $inbound = $customerWrites($CH[1], $phone, 'n8n acceptance', 'Need a delivery update', 'wamid.IN.N8N1');
+    $cv = $convId($CH[1]['id'], $phone);
+    $queuedRows = $all('SELECT event_id, status, attempts, payload_json FROM n8n_outbox WHERE conversation_id=? ORDER BY id DESC LIMIT 1', [$cv]);
+    $queued = $queuedRows[0] ?? [];
+    $firstLog = $n8nLog()[0] ?? [];
+    $payload = json_decode((string)($queued['payload_json'] ?? ''), true);
+    t_ok($inbound['code'] === 200 && $queued && $queued['status'] === 'pending' && (int)$queued['attempts'] === 1,
+        'a failed delivery remains queued for retry');
+    t_ok(($firstLog['valid'] ?? false) && ($firstLog['code'] ?? 0) === 503
+        && ($payload['contract_version'] ?? null) === 1 && ($payload['event_type'] ?? '') === 'message.received'
+        && ($payload['message']['text'] ?? '') === 'Need a delivery update'
+        && ($payload['memory_key'] ?? '') === 'cust-v2-' . $phone,
+        'message.received uses contract v1 and the configured X-Awan-Signature Header Auth value');
+
+    $pdo->prepare('UPDATE n8n_outbox SET next_attempt_at=NOW() WHERE event_id=?')->execute([$queued['event_id']]);
+    $worker();
+    $logs = $n8nLog();
+    $sentRows = $all('SELECT status, attempts FROM n8n_outbox WHERE event_id=?', [$queued['event_id']]);
+    $sent = $sentRows[0] ?? [];
+    t_ok(count($logs) === 2 && $logs[1]['valid'] && $logs[1]['code'] === 200
+        && $logs[1]['event_id'] === $logs[0]['event_id'] && $logs[1]['attempt'] === 2
+        && $logs[1]['body'] === $logs[0]['body'],
+        'the retry uses the same event id, exact body and credential');
+    t_ok($sent['status'] === 'sent' && (int)$sent['attempts'] === 2, 'the outbox records the successful retry');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 21
+$test(21, 'n8n replies require Header Auth and the same reply_id cannot send twice', 'auto', function () use ($appBase, $tmp, &$CH, $convId, $one, $n8nSecret, $logCount, $sendsSince) {
+    $phone = '923001110099';
+    $cv = $convId($CH[1]['id'], $phone);
+    $contactId = (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cv]);
+    $machine = new Client($appBase, 'n8n-machine', $tmp);
+    $reply = [
+        'reply_id' => 'acceptance-' . bin2hex(random_bytes(6)),
+        'conversation_id' => $cv, 'contact_id' => $contactId, 'channel_id' => (int)$CH[1]['id'],
+        'phone' => $phone, 'text' => 'Your delivery is on its way.',
+    ];
+    $raw = json_encode($reply);
+    $bad = $machine->req('POST', '/api/n8n/reply', ['raw' => $raw, 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: wrong-secret']]);
+    t_ok($bad['code'] === 401, 'an invalid Header Auth value is rejected');
+
+    $before = $logCount();
+    $headers = ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret];
+    $first = $machine->req('POST', '/api/n8n/reply', ['raw' => $raw, 'headers' => $headers]);
+    $duplicate = $machine->req('POST', '/api/n8n/reply', ['raw' => $raw, 'headers' => $headers]);
+    $changed = $reply; $changed['text'] = 'A different answer';
+    $reused = $machine->req('POST', '/api/n8n/reply', ['raw' => json_encode($changed), 'headers' => $headers]);
+    t_ok($first['code'] === 200 && ($first['json']['ok'] ?? false), 'a correctly authenticated n8n reply is sent via WhatsApp');
+    t_ok($duplicate['code'] === 200 && ($duplicate['json']['duplicate'] ?? false), 'replaying the same reply_id returns the stored result');
+    t_ok($reused['code'] === 409 && ($reused['json']['reason'] ?? '') === 'reply_id_reused', 'reusing a reply_id with changed reply data is rejected');
+    t_ok(count($sendsSince($before)) === 1, 'only one WhatsApp send occurs for all requests with that reply_id');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 22
+$test(22, 'human agent replies are forwarded to n8n after successful WhatsApp delivery', 'auto', function () use ($app, &$CH, $convId, $worker, $n8nLog) {
+    $phone = '923001110099';
+    $cv = $convId($CH[1]['id'], $phone);
+    $before = count($n8nLog());
+    $reply = $app->api('/api/send', ['conversation_id' => $cv, 'text' => 'A human follow-up']);
+    $worker();
+    $logs = array_slice($n8nLog(), $before);
+    $event = $logs[0] ?? [];
+    t_ok(($reply['json']['ok'] ?? false) === true, 'the normal human WhatsApp reply succeeds');
+    t_ok(($event['valid'] ?? false) && ($event['type'] ?? '') === 'message.sent_by_agent'
+        && ($event['body']['event_type'] ?? '') === 'message.sent_by_agent'
+        && ($event['body']['message']['text'] ?? '') === 'A human follow-up'
+        && isset($event['body']['agent']['id']),
+        'the agent event includes the message and agent identity under Header Auth');
 });
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];

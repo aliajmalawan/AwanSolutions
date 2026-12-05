@@ -16,6 +16,7 @@ class AutomationService
     public static function onInbound(array $channel, int $convId, string $waId, array $before, string $type, ?string $body): void
     {
         if (Setting::get('automation_enabled') !== '1') return;
+        if (N8nService::channelMode((int)$channel['id']) !== 'rules') return; // 'off' = no automation, 'ai' = n8n answers instead of the rules (default 'rules' = legacy behaviour)
         try {
             $first = empty($before['last_inbound_at']);
 
@@ -119,8 +120,8 @@ class AutomationService
         $text = trim($text);
         if ($text === '') return;
         $pdo = db();
-        $pdo->prepare('INSERT INTO messages (conversation_id,channel_id,contact_id,direction,message_type,message_body,status,is_auto)
-                       SELECT id,channel_id,contact_id,"out","text",?,"pending",1 FROM conversations WHERE id=?')
+        $pdo->prepare('INSERT INTO messages (conversation_id,channel_id,contact_id,direction,message_type,message_body,status,is_auto,sender_type)
+                       SELECT id,channel_id,contact_id,"out","text",?,"pending",1,"automation" FROM conversations WHERE id=?')
             ->execute([$text, $convId]);
         $mid = (int)$pdo->lastInsertId();
         try {

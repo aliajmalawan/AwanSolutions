@@ -92,3 +92,4 @@ flush();
 if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
 
 try { $svc->processEvent($stored['id']); } catch (\Throwable $e) { log_error('inline webhook processing: ' . $e->getMessage()); }
+try { App\Services\N8nService::dispatchDue(5); } catch (\Throwable $e) { log_error('inline n8n dispatch: ' . $e->getMessage()); } // no-op unless n8n is configured

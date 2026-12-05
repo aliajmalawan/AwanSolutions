@@ -33,14 +33,14 @@ $method = $_SERVER['REQUEST_METHOD'];
 foreach ($routes as $r) {
     [$m, $uri, $handler] = $r;
     if ($m === $method && $uri === $path) {
-        if ($method === 'POST' && !csrf_valid()) {
+        if ($method === 'POST' && $path !== '/api/n8n/reply' && !csrf_valid()) { // /api/n8n/reply is authenticated by Header Auth instead
             if (is_ajax()) json_out(['ok' => false, 'error' => 'Session expired. Reload the page.'], 403);
             abort(403, 'Your session expired or the form was invalid. Go back, reload the page and try again.');
         }
         $GLOBALS['route_path'] = $path;
         if (str_starts_with($path, '/api/')) {   // API rate limiting: generous for polling, tight for anything that sends
             $who = !empty($_SESSION['user_id']) ? 'u' . (int)$_SESSION['user_id'] : 'ip' . client_ip();
-            $sends = in_array($path, ['/api/send', '/api/send-media', '/api/send-template', '/api/start'], true);
+            $sends = in_array($path, ['/api/send', '/api/send-media', '/api/send-template', '/api/start', '/api/n8n/reply'], true);
             if (!rate_limit('api:' . $who, 900, 60, $wait) || ($sends && !rate_limit('send:' . $who, 60, 60, $wait))) too_many_requests($wait);
         }
         // middleware entries: 'Class' or ['Class', 'argument']

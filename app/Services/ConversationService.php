@@ -113,9 +113,9 @@ class ConversationService
         // Message + media row + conversation counters are one unit: all stored, or none (a retry then starts clean).
         $stored = db_transaction(function () use ($convId, $channel, $contactId, $waMsgId, $type, $body, $mediaId, $mime, $filename, $mediaPath, $mediaSize, $ts) {
             $ins = db()->prepare(
-                'INSERT IGNORE INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,media_id,status,timestamp)
-                 VALUES (?,?,?,?,?,?,?,?,?,?)');
-            $ins->execute([$convId, $channel['id'], $contactId, $waMsgId, 'in', $type, $body, $mediaId, 'received', $ts]);
+                'INSERT IGNORE INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,media_id,status,timestamp,sender_type)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+            $ins->execute([$convId, $channel['id'], $contactId, $waMsgId, 'in', $type, $body, $mediaId, 'received', $ts, 'customer']);
             if ($ins->rowCount() === 0) return false; // lost a race with a concurrent delivery (wamid is unique)
             $mid = (int)db()->lastInsertId();
             if ($mediaId || $mediaPath) {
@@ -126,6 +126,7 @@ class ConversationService
                 'UPDATE conversations SET unread_count=unread_count+1, last_inbound_at=?, last_message_at=?, last_message_preview=?,
                         resolved_at=IF(status="closed",NULL,resolved_at), resolved_by_user_id=IF(status="closed",NULL,resolved_by_user_id), status=IF(status="closed","open",status) WHERE id=?')
                 ->execute([$ts, $ts, self::preview($type, $body), $convId]);
+            N8nService::enqueueInbound($mid); // no-op unless n8n is configured AND this channel's automation_mode is 'ai'; never throws
             return true;
         });
         if (!$stored) return;

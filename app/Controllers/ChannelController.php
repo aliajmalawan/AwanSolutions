@@ -17,6 +17,8 @@ class ChannelController
         view('channels/index', [
             'title' => 'WhatsApp Channels', 'active' => 'channels',
             'channels' => $list,
+            'modes' => \App\Services\N8nService::channelModes(),   // channel id => off|ai|rules (empty until migration 012)
+            'n8nReady' => \App\Services\N8nService::configured(),
             'wabas' => Channel::wabaGroups(allowed_channel_ids()),
             'webhookUrl' => public_url('/webhooks/whatsapp.php'),
             'verifyTokenSet' => (string)env('WEBHOOK_VERIFY_TOKEN', '') !== '',
@@ -74,6 +76,24 @@ class ChannelController
             AuditService::log('channel.delete', 'channel', $id);
             flash('success', 'Channel removed.');
         }
+        redirect('/channels');
+    }
+
+    /** Per-channel automation mode: off | ai (n8n answers) | rules (built-in welcome/away/keyword rules = legacy behaviour). */
+    public function setAutomation(): void
+    {
+        $id = (int)input('id');
+        $this->mine($id);
+        $mode = (string)input('mode');
+        if (!in_array($mode, \App\Services\N8nService::MODES, true)) { flash('danger', 'Unknown automation mode.'); redirect('/channels'); }
+        try {
+            \App\Services\N8nService::setChannelMode($id, $mode);
+        } catch (\Throwable $e) {
+            flash('danger', 'Automation mode needs database migration 012 (php database/migrate.php).'); redirect('/channels');
+        }
+        AuditService::log('channel.automation_mode', 'channel', $id, $mode);
+        flash($mode === 'ai' && !\App\Services\N8nService::configured() ? 'warning' : 'success',
+            $mode === 'ai' && !\App\Services\N8nService::configured() ? 'Mode set to AI, but N8N_WEBHOOK_URL / N8N_WEBHOOK_SECRET are not set on the server, so nothing is forwarded yet.' : 'Automation mode updated.');
         redirect('/channels');
     }
 

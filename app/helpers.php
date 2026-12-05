@@ -315,7 +315,7 @@ function db_transaction(callable $fn) {
 // ============================ security helpers ============================================================
 /** Remove anything that looks like a credential from text that is about to be logged or shown. */
 function redact_secrets(string $s): string {
-    foreach (['APP_KEY', 'META_APP_SECRET', 'WEBHOOK_VERIFY_TOKEN', 'DB_PASS'] as $k) {
+    foreach (['APP_KEY', 'META_APP_SECRET', 'WEBHOOK_VERIFY_TOKEN', 'DB_PASS', 'N8N_WEBHOOK_SECRET'] as $k) {
         $v = (string)env($k, '');
         if (strlen($v) >= 6) $s = str_replace($v, '[redacted]', $s);
     }

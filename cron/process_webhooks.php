@@ -30,6 +30,8 @@ try {
     $done = $svc->processPending($limit);
     $c = App\Services\WebhookService::counts();
     echo "processed $done event(s); still waiting/retrying: {$c['pending']}; failed: {$c['failed']}\n";
+    $n8n = App\Services\N8nService::dispatchDue(100);   // no-op unless N8N_WEBHOOK_URL / N8N_WEBHOOK_SECRET are set
+    if ($n8n) echo "delivered $n8n n8n event(s)\n";
     $flagged = App\Services\AutomationService::runScheduled();
     if ($flagged) echo "flagged $flagged conversation(s) for follow-up\n";
     @file_put_contents($dir . '/cron_last.txt', (string)time()); // shown on System Settings

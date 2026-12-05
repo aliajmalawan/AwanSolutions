@@ -1,5 +1,5 @@
 <?php
-use App\Controllers\{AuthController, DashboardController, ChatController, ContactController, ChannelController, AgentController, TemplateController,
+use App\Controllers\{AuthController, DashboardController, ChatController, N8nController, ContactController, ChannelController, AgentController, TemplateController,
     ReportController, AutomationController, LogController, SystemController, ApiController};
 use App\Middleware\{AuthMiddleware, PermissionMiddleware};
 
@@ -32,6 +32,7 @@ return [
     ['POST', '/channels/test',      [ChannelController::class, 'test'],      $perm('channels.manage')],
     ['POST', '/channels/validate',  [ChannelController::class, 'validateCredentials'], $perm('credentials.manage')],
     ['POST', '/channels/default',   [ChannelController::class, 'makeDefault'], $perm('channels.manage')],
+    ['POST', '/channels/automation', [ChannelController::class, 'setAutomation'], $perm('channels.manage')],
 
     // users, teams, roles
     ['GET',  '/agents',        [AgentController::class, 'index'],      $perm('users.manage|teams.manage|permissions.manage')],
@@ -79,6 +80,8 @@ return [
     ['GET',  '/api/statuses',      [ChatController::class, 'statuses'],      $auth],
     ['POST', '/api/conversations/delete', [ChatController::class, 'deleteConversation'], $auth],
     ['POST', '/api/conversations/clear', [ChatController::class, 'clearMessages'], $auth],
+    ['POST', '/api/ai/resume', [ChatController::class, 'resumeAi'], $perm('conversations.reply')],
+    ['POST', '/api/n8n/reply', [N8nController::class, 'reply']],   // machine endpoint: Header Auth, no session/CSRF (see index.php)
     ['GET',  '/api/templates',     [ChatController::class, 'templates'],     $perm('conversations.reply')],
     ['GET',  '/api/agents',        [ChatController::class, 'agents'],        $perm('conversations.assign')],
     ['POST', '/api/send',          [ChatController::class, 'send'],          $perm('conversations.reply')],

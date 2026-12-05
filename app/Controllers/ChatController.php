@@ -358,6 +358,16 @@ class ChatController
         \App\Services\RealtimePublisher::publish('inbox', ['event' => 'conversation.cleared', 'conversation_id' => (int)$conv['id'], 'channel_id' => (int)$conv['channel_id']]);
         json_out(['ok' => true, 'removed' => $result['count'], 'warning' => $cleanupFailed ? 'Chat cleared, but some stored media files could not be removed.' : null]);
     }
+    /** Hand the conversation back to the AI after a human takeover (clears the pause; the AI still stays out while a human is assigned). */
+    public function resumeAi(): void
+    {
+        $conv = $this->conv();
+        \App\Services\N8nService::resumeAi((int)$conv['id']);
+        $this->systemNote((int)$conv['id'], 'resumed the AI assistant');
+        AuditService::log('conversation.ai_resume', 'conversation', (int)$conv['id']);
+        json_out(['ok' => true]);
+    }
+
     /** Mark / clear "needs follow-up" on a conversation. */
     public function setFollowUp(): void
     {
@@ -423,8 +433,8 @@ class ChatController
         $pdo = db();
         // The message (and its media row) is stored BEFORE calling WhatsApp so nothing is lost; no transaction is held open during the HTTP call.
         $mid = (int)db_transaction(function () use ($pdo, $conv, $type, $body, $media, $uid) {
-            $pdo->prepare('INSERT INTO messages (conversation_id,channel_id,contact_id,direction,message_type,message_body,status,sent_by_user_id) VALUES (?,?,?,?,?,?,?,?)')
-                ->execute([$conv['id'], $conv['channel_id'], $conv['contact_id'], 'out', $type, $body, 'pending', $uid]);
+            $pdo->prepare('INSERT INTO messages (conversation_id,channel_id,contact_id,direction,message_type,message_body,status,sent_by_user_id,sender_type) VALUES (?,?,?,?,?,?,?,?,?)')
+                ->execute([$conv['id'], $conv['channel_id'], $conv['contact_id'], 'out', $type, $body, 'pending', $uid, 'agent']);
             $id = (int)$pdo->lastInsertId();
             if ($media) {
                 $pdo->prepare('INSERT INTO message_media (message_id,file_name,mime_type,file_size,storage_path) VALUES (?,?,?,?,?)')
@@ -448,6 +458,10 @@ class ChatController
                 try { $pdo->prepare('UPDATE messages SET wamid=?, status="sent" WHERE id=? AND wamid IS NULL')->execute([$waId, $mid]); } catch (\Throwable $e2) { log_error('wamid save failed: ' . $e2->getMessage()); }
             }
             $ok = true; $err = null;
+            if (\App\Services\N8nService::configured()) { // a human answered: the AI stays out until someone resumes it, and n8n is told (agent messages only)
+                \App\Services\N8nService::pauseAi((int)$conv['id'], 'agent_reply');
+                \App\Services\N8nService::enqueueAgentMessage($mid);
+            }
         } catch (\Throwable $e) {
             $err = $e->getMessage();
             ConversationService::markFailed($mid, $err);

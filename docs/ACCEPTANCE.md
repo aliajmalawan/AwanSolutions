@@ -2,16 +2,18 @@
 
 ## Automated suite
 
-    php tests/acceptance.php            # all 17 tests
+    php tests/acceptance.php            # all 22 tests
     php tests/acceptance.php --only=15  # selected tests; add -v to list every check
+    php tests/acceptance.php --only=20,21,22 # n8n outbox and reply integration
 
 It creates a throw-away database (`<DB_NAME>_acceptance`), runs the real migrations, starts the real app and a
 rule-enforcing **test double of Meta's Graph API** (`tests/mock_graph.php`) on 127.0.0.1, drives the app over HTTP
 (login, CSRF, signed webhooks, uploads) and removes everything afterwards. It never touches your real database, `.env`
 or Meta. Development machines only (`APP_ENV=testing` is refused by `bin/preflight.php`).
 
-The double enforces: token <-> phone-number binding (a channel mix-up is a 401), approved templates only,
-media ids belong to the sending number, and the 24-hour rule (error 131047).
+The doubles enforce: token <-> phone-number binding (a channel mix-up is a 401), approved templates only,
+media ids belong to the sending number, the 24-hour rule (error 131047), and n8n event delivery/reply authentication
+and duplicate handling. See [N8N.md](./N8N.md) for the n8n event contract and deployment steps.
 
 ## What only a live check can prove (do these once on the real server)
 

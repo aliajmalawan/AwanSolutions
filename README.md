@@ -255,4 +255,4 @@ Changing the time zone changes how times are shown and when business hours apply
 
 ## Acceptance tests
 
-`php tests/acceptance.php` runs the 17 acceptance criteria against a throw-away database and a Graph API test double. Live-Meta checks are in `docs/ACCEPTANCE.md`.
+`php tests/acceptance.php` runs the acceptance criteria against a throw-away database and Graph API/n8n test doubles. Live-Meta checks are in `docs/ACCEPTANCE.md`; n8n configuration and deployment steps are in `docs/N8N.md`.
