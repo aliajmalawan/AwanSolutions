@@ -1005,6 +1005,29 @@ $test(26, 'Channels page: n8n API shows the Phone Number IDs / credentials in us
     $log2 = $n8nControl('api');
     t_ok(count(array_filter($log2, fn($l) => $l['op'] === 'PUT' && $l['id'] === 'wfLive')) === 0, 'the active workflow with the enabled WhatsApp Trigger is never saved (Meta callback protected)');
 });
+// ---------------------------------------------------------------------------------------------------- TEST 27
+$test(27, 'Channels page: callback URL + verify token card (token only for Super Admin, on request, same value Meta’s handshake checks)', 'auto', function () use ($app, &$ids, $appBase, $verifyToken, $one) {
+    $page = $app->get('/channels');
+    t_ok($page['code'] === 200 && str_contains($page['body'], 'id="whCbUrl"') && str_contains($page['body'], 'webhooks/whatsapp.php'), 'the callback URL is shown in its own copyable field');
+    t_ok(!str_contains($page['body'], $verifyToken) && !str_contains($page['body'], urlencode($verifyToken)), 'the verify token is NOT in the page HTML/JS, even for the Super Admin');
+    t_ok(str_contains($page['body'], 'id="whVtToggle"') && str_contains($page['body'], 'id="whVtCopy"'), 'the Super Admin gets Show/Hide and Copy for the token');
+    t_ok(!preg_match('~id="whCbUrl"[^>]*value="[^"]*(verify|token)~i', $page['body']), 'the token is never appended to the callback URL');
+
+    $no = $app->req('POST', '/channels/verify-token');
+    t_ok($no['code'] >= 400 && !str_contains($no['body'], $verifyToken), 'reveal without a CSRF token is refused');
+    $ok = $app->req('POST', '/channels/verify-token', ['headers' => ['X-CSRF-Token: ' . $app->token(), 'Accept: application/json']]);
+    t_ok($ok['code'] === 200 && ($ok['json']['ok'] ?? false) === true && ($ok['json']['token'] ?? '') === $verifyToken, 'a Super Admin with a valid CSRF token receives the configured token');
+    t_ok(str_contains(strtolower($ok['head']), 'no-store'), 'the reveal response is marked no-store');
+    $c = curl_init("$appBase/webhooks/whatsapp.php?hub.mode=subscribe&hub.verify_token=" . urlencode($ok['json']['token'] ?? 'x') . '&hub.challenge=CH-27'); curl_setopt($c, CURLOPT_RETURNTRANSFER, 1); $b = curl_exec($c); $k = curl_getinfo($c, CURLINFO_RESPONSE_CODE); curl_close($c);
+    t_ok($k === 200 && $b === 'CH-27', 'the revealed value is exactly what Meta’s GET handshake accepts');
+    t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='webhook.verify_token_reveal' AND details NOT LIKE ?", ['%' . $verifyToken . '%']) >= 1, 'the reveal is audit-logged without the value');
+
+    $agent = $ids['c1'];
+    $ap = $agent->get('/channels');
+    t_ok(!str_contains($ap['body'], $verifyToken) && !str_contains($ap['body'], 'id="whVtToggle"'), 'an agent sees no reveal/copy controls and no token');
+    $ar = $agent->req('POST', '/channels/verify-token', ['headers' => ['X-CSRF-Token: ' . $agent->token(), 'Accept: application/json']]);
+    t_ok($ar['code'] >= 400 && !str_contains($ar['body'], $verifyToken), 'an agent calling the reveal endpoint directly is refused');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

@@ -22,6 +22,7 @@ class ChannelController
             'wabas' => Channel::wabaGroups(allowed_channel_ids()),
             'webhookUrl' => public_url('/webhooks/whatsapp.php'),
             'verifyTokenSet' => (string)env('WEBHOOK_VERIFY_TOKEN', '') !== '',
+            'isSuper' => (auth_user()['role'] ?? '') === 'super_admin',
             'appCfg' => [
                 'graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'),
                 'secret' => $cfg['app_secret'] !== '',
@@ -77,6 +78,22 @@ class ChannelController
             flash('success', 'Channel removed.');
         }
         redirect('/channels');
+    }
+
+    /**
+     * Super Admin only: return the configured WEBHOOK_VERIFY_TOKEN (the very value public/webhooks/whatsapp.php compares against).
+     * POST + CSRF (global middleware), rate-limited, never cached, audited WITHOUT the value. The token is not in the page HTML.
+     */
+    public function revealVerifyToken(): void
+    {
+        $u = auth_user();
+        if (($u['role'] ?? '') !== 'super_admin') json_out(['ok' => false, 'error' => 'Only a Super Admin can reveal the verify token.'], 403);
+        if (!rate_limit('vt-reveal:' . (int)($u['id'] ?? 0), 12, 60, $wait)) json_out(['ok' => false, 'error' => 'Too many requests, try again in a moment.'], 429);
+        $t = (string)env('WEBHOOK_VERIFY_TOKEN', '');
+        if ($t === '') json_out(['ok' => false, 'error' => 'Verify Token Not Configured'], 404);
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0'); header('Pragma: no-cache');
+        AuditService::log('webhook.verify_token_reveal', 'settings', null, 'Super Admin revealed or copied the Meta verify token');
+        json_out(['ok' => true, 'token' => $t]);
     }
 
     /** JSON: what the n8n workflows use (Phone Number IDs, credentials). Read-only. */

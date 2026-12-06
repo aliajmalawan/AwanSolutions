@@ -25,10 +25,28 @@ $ago = fn(?string $t) => $t ? fmt_datetime(($t)) : null;
 
   <div class="row g-3 mb-3">
     <div class="col-lg-7"><div class="card h-100"><div class="card-body small">
-      <strong>App-level webhook (set once in Meta → WhatsApp → Configuration)</strong><br>
-      Callback URL: <code><?= e($webhookUrl) ?></code> <span class="text-muted">(public HTTPS)</span><br>
-      Verify token: <?= $verifyTokenSet ? 'the value of <code>WEBHOOK_VERIFY_TOKEN</code> in your server settings (never shown here)' : '<strong class="text-danger">not set</strong> — add <code>WEBHOOK_VERIFY_TOKEN</code> to the server environment' ?> · subscribe to the <code>messages</code> field.<br>
-      <span class="text-muted">One URL serves every number: incoming messages are routed to a channel by <code>metadata.phone_number_id</code>. Adding a channel never changes this URL.</span>
+      <strong>App-level webhook (set once in Meta → WhatsApp → Configuration)</strong>
+      <div class="mt-2 mb-1 text-muted">Callback URL <span class="text-muted">(public HTTPS)</span></div>
+      <div class="input-group input-group-sm mb-3">
+        <input type="text" class="form-control font-monospace" id="whCbUrl" value="<?= e($webhookUrl) ?>" readonly aria-label="Callback URL" onclick="this.select()">
+        <button type="button" class="btn btn-outline-secondary" id="whCbCopy" title="Copy callback URL"><i class="fa-regular fa-copy"></i> Copy</button>
+      </div>
+      <div class="mb-1 text-muted">Verify Token <span class="text-muted">(server setting <code>WEBHOOK_VERIFY_TOKEN</code>)</span></div>
+      <?php if (!$verifyTokenSet): ?>
+        <div class="input-group input-group-sm mb-2"><input type="text" class="form-control text-danger fw-semibold" value="Verify Token Not Configured" readonly aria-label="Verify token status"></div>
+        <div class="text-muted">Add <code>WEBHOOK_VERIFY_TOKEN</code> to the server environment, then enter the same value in Meta.</div>
+      <?php elseif ($isSuper): ?>
+        <div class="input-group input-group-sm mb-2" id="whVt" data-url="<?= url('/channels/verify-token') ?>">
+          <input type="password" class="form-control font-monospace" id="whVtInput" value="" placeholder="••••••••••••••••" readonly autocomplete="off" aria-label="Verify token">
+          <button type="button" class="btn btn-outline-secondary" id="whVtToggle" title="Show / hide"><i class="fa-regular fa-eye"></i> <span>Show</span></button>
+          <button type="button" class="btn btn-outline-secondary" id="whVtCopy" title="Copy verify token"><i class="fa-regular fa-copy"></i> Copy</button>
+        </div>
+        <div class="text-muted">Shown only to Super Admins, fetched on request and never part of the page source. Paste it in Meta’s “Verify token” field — do not add it to the URL.</div>
+      <?php else: ?>
+        <div class="input-group input-group-sm mb-2"><input type="password" class="form-control" value="••••••••••••••••" readonly aria-label="Verify token (hidden)"></div>
+        <div class="text-muted">Configured. Only a Super Admin can view or copy it.</div>
+      <?php endif; ?>
+      <div class="mt-2"><span class="text-muted">One URL serves every number: incoming messages are routed to a channel by <code>metadata.phone_number_id</code>. Adding a channel never changes this URL.</span></div>
     </div></div></div>
     <div class="col-lg-5"><div class="card h-100"><div class="card-body small">
       <strong>Global Meta app settings <span class="text-muted fw-normal">(.env)</span></strong>
@@ -231,6 +249,33 @@ $ago = fn(?string $t) => $t ? fmt_datetime(($t)) : null;
   </div>
   <div class="modal-footer"><button class="btn btn-success">Save &amp; verify</button></div>
 </form></div></div>
+
+<script>
+(function () {
+  const flash = (btn, ok) => { const h = btn.innerHTML; btn.innerHTML = ok ? '<i class="fa-solid fa-check"></i> Copied' : '<i class="fa-solid fa-xmark"></i> Failed'; setTimeout(() => btn.innerHTML = h, 1400); };
+  const copy = async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch (e) { return false; } };
+  const cb = document.getElementById('whCbCopy');
+  if (cb) cb.addEventListener('click', async () => flash(cb, await copy(document.getElementById('whCbUrl').value)));
+  const box = document.getElementById('whVt');
+  if (!box) return;
+  const input = document.getElementById('whVtInput'), tog = document.getElementById('whVtToggle'), cp = document.getElementById('whVtCopy');
+  const csrf = <?= json_encode(csrf_token()) ?>;
+  // The token only ever exists in the input while it is visible and in the clipboard call; it is never stored in a variable outside these handlers.
+  const fetchToken = () => fetch(box.dataset.url, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } })
+    .then(r => r.json().then(j => { if (!j.ok) throw new Error(j.error || 'Not allowed'); return j.token; }));
+  const hide = () => { input.value = ''; input.type = 'password'; tog.querySelector('span').textContent = 'Show'; tog.querySelector('i').className = 'fa-regular fa-eye'; };
+  tog.addEventListener('click', async () => {
+    if (input.value) { hide(); return; }
+    tog.disabled = true;
+    try { input.value = await fetchToken(); input.type = 'text'; tog.querySelector('span').textContent = 'Hide'; tog.querySelector('i').className = 'fa-regular fa-eye-slash'; setTimeout(hide, 60000); }
+    catch (e) { alert(e.message); } finally { tog.disabled = false; }
+  });
+  cp.addEventListener('click', async () => {
+    try { const ok = await copy(input.value || await fetchToken()); flash(cp, ok); } catch (e) { alert(e.message); }
+  });
+  window.addEventListener('pagehide', hide);
+})();
+</script>
 
 <script>
 const chModal = document.getElementById('chModal'), chForm = document.getElementById('chForm');
