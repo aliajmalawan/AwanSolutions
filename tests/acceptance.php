@@ -984,6 +984,8 @@ $test(26, 'Channels page: n8n API shows the Phone Number IDs / credentials in us
     $pn = $by['wfMaster']['phone_number_ids'] ?? []; sort($pn);
     t_ok($pn === ['999000000000001', '999000000000009'], 'the Phone Number IDs used by the n8n nodes are read from the workflow');
     t_ok(($by['wfMaster']['credentials'][0]['name'] ?? '') === 'WhatsApp account' && !str_contains($r['body'], $CH[1]['token']), 'the credential is shown by name only; no token appears anywhere');
+    $wh = $j['webhook'] ?? [];
+    t_ok(($wh['url_ok'] ?? false) === true && ($wh['secret_ok'] ?? false) === true && ($wh['path'] ?? '') === 'hook' && !str_contains($r['body'], getenv('N8N_WEBHOOK_SECRET')) && !str_contains($r['body'], getenv('N8N_WEBHOOK_URL')), 'the webhook configuration status is reported on its own (url/secret ok), without the secret or the full URL');
     $agent = $ids['c1']->get('/channels/n8n');
     t_ok(!str_contains($agent['body'], 'wfMaster'), 'an agent without credentials.manage cannot read it');
 

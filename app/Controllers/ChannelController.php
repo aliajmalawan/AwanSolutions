@@ -82,11 +82,12 @@ class ChannelController
     /** JSON: what the n8n workflows use (Phone Number IDs, credentials). Read-only. */
     public function n8nInspect(): void
     {
-        if ($why = \App\Services\N8nApiService::problem()) json_out(['ok' => false, 'configured' => false, 'error' => $why]);
+        $webhook = \App\Services\N8nService::webhookSummary();   // independent of the (optional) management API
+        if ($why = \App\Services\N8nApiService::problem()) json_out(['ok' => false, 'configured' => false, 'webhook' => $webhook, 'error' => $why]);
         try { $wfs = \App\Services\N8nApiService::inspect(); }
-        catch (\Throwable $e) { json_out(['ok' => false, 'configured' => true, 'error' => redact_secrets($e->getMessage())], 502); }
+        catch (\Throwable $e) { json_out(['ok' => false, 'configured' => true, 'webhook' => $webhook, 'error' => redact_secrets($e->getMessage())], 502); }
         $chs = array_map(fn($c) => ['id' => (int)$c['id'], 'name' => (string)$c['name'], 'phone_number_id' => (string)$c['phone_number_id']], Channel::all(allowed_channel_ids()));
-        json_out(['ok' => true, 'configured' => true, 'workflows' => $wfs, 'channels' => $chs]);
+        json_out(['ok' => true, 'configured' => true, 'webhook' => $webhook, 'workflows' => $wfs, 'channels' => $chs]);
     }
 
     /** Push one channel's Phone Number ID (and optionally its access token) into the selected n8n workflows. */

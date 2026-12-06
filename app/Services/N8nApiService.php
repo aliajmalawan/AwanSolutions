@@ -25,9 +25,9 @@ final class N8nApiService
     public static function configured(): bool { return self::base() !== '' && strlen(self::key()) >= 16; }
     public static function problem(): ?string
     {
-        if ((string)env('N8N_API_URL', '') === '') return 'N8N_API_URL is not set on the server (for example https://your-name.app.n8n.cloud).';
+        if ((string)env('N8N_API_URL', '') === '') return 'The n8n management API is not configured. It is optional and separate from the webhook: set N8N_API_URL (your n8n base address, for example https://your-name.app.n8n.cloud — not the webhook URL) and N8N_API_KEY. It is only needed for “Update n8n” below.';
         if (self::base() === '') return 'N8N_API_URL must be an https:// address.';
-        if (strlen(self::key()) < 16) return 'N8N_API_KEY is not set on the server (n8n → Settings → n8n API → Create an API key).';
+        if (strlen(self::key()) < 16) return 'N8N_API_KEY is not set (n8n → Settings → n8n API → Create an API key). The management API is optional and separate from the webhook.';
         return null;
     }
 

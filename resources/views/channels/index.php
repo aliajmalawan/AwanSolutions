@@ -44,7 +44,7 @@ $ago = fn(?string $t) => $t ? fmt_datetime(($t)) : null;
   <?php if (can('credentials.manage')): ?>
   <div class="card mb-3" id="n8nCard" data-url="<?= url('/channels/n8n') ?>">
     <div class="card-header d-flex justify-content-between align-items-center">
-      <span><i class="fa-solid fa-diagram-project text-muted me-1"></i> n8n connection <span class="text-muted fw-normal small">— the WhatsApp Phone Number ID and credential your n8n workflows use</span></span>
+      <span><i class="fa-solid fa-diagram-project text-muted me-1"></i> n8n connection <span class="text-muted fw-normal small">— webhook status, plus (optional) the Phone Number ID and credential your n8n workflows use</span></span>
       <button type="button" class="btn btn-sm btn-outline-secondary" id="n8nReload"><i class="fa-solid fa-rotate"></i> Refresh</button>
     </div>
     <div class="card-body" id="n8nBody"><div class="text-muted small"><span class="spinner-border spinner-border-sm me-1"></span> Checking n8n…</div></div>
@@ -58,7 +58,20 @@ $ago = fn(?string $t) => $t ? fmt_datetime(($t)) : null;
     const chOf = pn => channels.find(c => c.pn === pn);
     function render(d) {
       body.replaceChildren();
-      if (!d.ok) { body.append(el('div', { class: 'alert alert-' + (d.configured ? 'danger' : 'warning') + ' mb-0 small' }, d.error || 'n8n is not reachable.')); return; }
+      const w = d.webhook || {};
+      const row = (ok, label, text) => el('div', { class: 'small mb-1' }, el('i', { class: 'fa-solid ' + (ok ? 'fa-circle-check text-success' : 'fa-triangle-exclamation text-warning') + ' me-2' }), el('strong', {}, label + ': '), text);
+      body.append(el('div', { class: 'mb-3' },
+        el('div', { class: 'fw-semibold mb-1' }, 'Webhook — inbox → n8n (AI messages)'),
+        row(!!w.url_ok, 'N8N_WEBHOOK_URL', w.url_ok ? (w.host || 'host') + ' · ' + (w.production ? 'production URL' : 'TEST URL (use the Production URL)') : 'not set or not accepted (must be https://)'),
+        row(!!w.path_ok, 'Workflow path', w.url_ok ? '“' + (w.path || '') + '”' + (w.path_ok ? ' — matches the Master workflow' : ' — differs from the Master workflow (“' + (w.expected_path || '') + '”)') : '—'),
+        row(!!w.secret_ok, 'N8N_WEBHOOK_SECRET', w.secret_ok ? 'set (value is never shown)' : 'missing or shorter than 16 characters'),
+        el('div', { class: 'small text-muted' }, 'Configuration check only — nothing is sent, so no n8n execution is used. Live delivery status is on the Dashboard and System Settings.')));
+      if (!d.ok) {
+        body.append(el('div', { class: 'border-top pt-3' }, el('div', { class: 'fw-semibold mb-1' }, 'Management API (optional)'),
+          el('div', { class: 'alert alert-' + (d.configured ? 'danger' : 'info') + ' mb-0 small' }, d.error || 'n8n is not reachable.')));
+        return;
+      }
+      body.append(el('div', { class: 'fw-semibold mb-1 border-top pt-3' }, 'Management API — workflows, Phone Number IDs, credentials'));
       const wfs = d.workflows;
       if (!wfs.length) { body.append(el('div', { class: 'text-muted small' }, 'Connected to n8n, but no workflow uses a WhatsApp node.')); return; }
       const t = el('table', { class: 'table table-sm align-middle mb-3' }, el('thead', {}, el('tr', {}, ['', 'Workflow', 'Phone Number ID(s) in n8n', 'n8n credential (token)', 'Inbox match'].map(h => el('th', {}, h)))));

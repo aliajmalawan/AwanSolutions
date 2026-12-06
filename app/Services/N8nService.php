@@ -24,6 +24,9 @@ class N8nService
     private const STALE_LOCK_MINUTES = 5;
 
     // ------------------------------------------------------------------ configuration
+    /** Path of the Master workflow's production webhook (https://<n8n>/webhook/awan-inbox-csr-events). */
+    public const MASTER_PATH = 'awan-inbox-csr-events';
+
     public static function secret(): string { return (string)env('N8N_WEBHOOK_SECRET', ''); }
 
     /** Validated target URL, or '' when not configured / not acceptable (https only; http is allowed solely when APP_ENV=testing). */
@@ -36,6 +39,24 @@ class N8nService
         if (($p['scheme'] === 'http') && env('APP_ENV') !== 'testing') return '';
         if (isset($p['user']) || isset($p['pass'])) return '';
         return $u;
+    }
+
+    /** Secret-free summary of the inbox → n8n WEBHOOK configuration (a config check only: nothing is sent, so no n8n execution is used). */
+    public static function webhookSummary(): array
+    {
+        $url = self::url();
+        $p = $url !== '' ? (parse_url($url) ?: []) : [];
+        $path = (string)($p['path'] ?? '');
+        $secret = self::secret();
+        return [
+            'url_ok' => $url !== '',
+            'host' => (string)($p['host'] ?? ''),
+            'path' => basename($path),                                   // only the last segment, e.g. awan-inbox-csr-events
+            'production' => $url !== '' && str_contains($path, '/webhook/') && !str_contains($path, '/webhook-test/'),
+            'path_ok' => $url !== '' && $path === '/webhook/' . self::MASTER_PATH,
+            'secret_ok' => strlen($secret) >= 16 && !str_contains($secret, "\r") && !str_contains($secret, "\n"),
+            'expected_path' => self::MASTER_PATH,
+        ];
     }
 
     public static function configured(): bool
