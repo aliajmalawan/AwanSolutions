@@ -154,23 +154,8 @@
     if (m.internal) {
       return html + `<div class="msg note" data-id="${m.id}"><div class="sender">${m.type === 'note' && m.sender ? esc(m.sender) + ' · ' : ''}internal note</div><div class="body">${linkify(m.body)}</div><div class="meta">${fmtTime(m.at)}</div></div>`;
     }
-    let media = '';
-    if (m.media_url) {
-      const mt = m.media_mime || '';
-      if (m.type === 'image' || m.type === 'sticker') media = `<a href="${m.media_url}" target="_blank"><img class="media" src="${m.media_url}" alt="" loading="lazy"></a>`;
-      else if (m.type === 'video') media = `<video class="media" controls preload="metadata" src="${m.media_url}"></video>`;
-      else if (m.type === 'audio') media = `<audio controls preload="none" src="${m.media_url}" style="max-width:100%"></audio>`;
-      else {
-        // documents: file card; PDFs can also be previewed in the browser, everything else downloads
-        const ic = /pdf/.test(mt) ? 'fa-file-pdf' : /word/.test(mt) ? 'fa-file-word' : /sheet|excel/.test(mt) ? 'fa-file-excel' : /powerpoint|presentation/.test(mt) ? 'fa-file-powerpoint' : 'fa-file-lines';
-        const dl = m.media_url + '&download=1';
-        media = `<div class="file-card"><i class="fa-solid ${ic} file-ic"></i><div class="file-meta"><div class="file-name">${esc(m.filename || 'Document')}</div>
-          <div class="file-sub">${esc(fmtSize(m.media_size))}${m.media_size ? ' · ' : ''}${esc((mt.split('/')[1] || 'file').replace(/^vnd\..*\./, '').toUpperCase().slice(0, 12))}</div></div>
-          <div class="file-actions">${/pdf/.test(mt) ? `<a href="${m.media_url}" target="_blank" rel="noopener" title="Preview"><i class="fa-solid fa-eye"></i></a>` : ''}<a href="${dl}" title="Download"><i class="fa-solid fa-download"></i></a></div></div>`;
-      }
-    } else if (['image', 'video', 'audio', 'document', 'sticker'].includes(m.type)) {
-      media = `<div class="text-muted small"><i class="fa-solid fa-paperclip"></i> media unavailable</div>`;
-    }
+    if (m.media_url || m.media_state) MEDIA[m.id] = m;
+    const media = mediaHtml(m);
     const tick = m.dir === 'out' ? ` <span class="tick" data-tick="${m.id}">${tickHtml(m)}</span>` : '';
     const label = m.auto ? '<div class="sender auto-tag"><i class="fa-solid fa-robot"></i> Automatic reply</div>'
       : m.type === 'template' ? '<div class="sender">Template</div>' : (m.dir === 'out' && m.sender ? `<div class="sender">${esc(m.sender)}</div>` : '');
@@ -178,12 +163,56 @@
     const err = m.status === 'failed' && m.error ? `<div class="err" data-err="${m.id}">${esc(m.error)}</div>` : `<div class="err" data-err="${m.id}"></div>`;
     return html + `<div class="msg ${m.dir === 'out' ? 'out' : ''}" data-id="${m.id}">${label}${media}${body}${err}<div class="meta">${fmtTime(m.at)}${tick}</div></div>`;
   }
+  // ---- attachments ---------------------------------------------------------------------------------------------
+  const MEDIA = {}, TRIED = new Set(), BUSY = new Set();
+  const docIcon = mt => /pdf/.test(mt) ? 'fa-file-pdf' : /word/.test(mt) ? 'fa-file-word' : /sheet|excel/.test(mt) ? 'fa-file-excel' : /powerpoint|presentation/.test(mt) ? 'fa-file-powerpoint' : 'fa-file-lines';
+  const kindLabel = mt => /pdf/.test(mt) ? 'PDF' : /word/.test(mt) ? 'Word' : /sheet|excel/.test(mt) ? 'Excel' : /powerpoint|presentation/.test(mt) ? 'PowerPoint' : ((mt.split('/')[1] || 'file').replace(/^vnd\..*\./, '').toUpperCase().slice(0, 12));
+  function stateCard(m, kind, text, retry) {
+    const name = m.filename ? esc(m.filename) : esc(m.type.charAt(0).toUpperCase() + m.type.slice(1));
+    return `<div class="file-card media-state ${kind}" data-mstate="${m.id}"><i class="fa-solid ${kind === 'loading' ? 'fa-spinner fa-spin' : 'fa-triangle-exclamation'} file-ic"></i>
+      <div class="file-meta"><div class="file-name">${name}</div><div class="file-sub">${esc(text)}</div></div>
+      ${retry ? `<div class="file-actions"><a href="#" data-mretry="${m.id}" title="Retry download"><i class="fa-solid fa-rotate-right"></i> Retry</a></div>` : ''}</div>`;
+  }
+  function mediaHtml(m) {
+    if (!['image', 'video', 'audio', 'document', 'sticker'].includes(m.type)) return '';
+    const mt = m.media_mime || '', dl = m.media_url + '&download=1';
+    if (m.media_state === 'pending') { setTimeout(() => autoFetch(m.id), 0); return stateCard(m, 'loading', 'Downloading attachment…', false); }
+    if (m.media_state !== 'ready' || !m.media_url) return stateCard(m, 'failed', 'Attachment not available (no file was received, or it was refused — see the message text).', false);
+    if (m.type === 'image' || m.type === 'sticker') return `<a href="${m.media_url}" target="_blank" rel="noopener" title="Open full size"><img class="media" src="${m.media_url}" alt="${esc(m.filename || 'image')}" loading="lazy"></a>`;
+    if (m.type === 'video') return `<video class="media" controls preload="metadata" playsinline src="${m.media_url}"></video><div class="file-sub"><a href="${dl}"><i class="fa-solid fa-download"></i> Download video${m.media_size ? ' (' + esc(fmtSize(m.media_size)) + ')' : ''}</a></div>`;
+    if (m.type === 'audio') {
+      const voice = /ogg|opus/.test(mt);   // WhatsApp voice notes are Opus-in-Ogg; other audio arrives as mp3/m4a/aac
+      return `<div class="audio-card"><div class="file-sub mb-1"><i class="fa-solid ${voice ? 'fa-microphone' : 'fa-music'}"></i> ${voice ? 'Voice message' : esc(m.filename || 'Audio file')}${m.media_size ? ' · ' + esc(fmtSize(m.media_size)) : ''}</div>
+        <audio controls preload="metadata" src="${m.media_url}" style="width:100%;min-width:230px"></audio>
+        <div class="file-sub"><a href="${dl}"><i class="fa-solid fa-download"></i> Download</a></div></div>`;
+    }
+    // documents: file card; PDFs can also be previewed in the browser, everything else downloads
+    return `<div class="file-card"><i class="fa-solid ${docIcon(mt)} file-ic"></i><div class="file-meta"><div class="file-name">${esc(m.filename || 'Document')}</div>
+      <div class="file-sub">${esc(fmtSize(m.media_size))}${m.media_size ? ' · ' : ''}${esc(kindLabel(mt))}</div></div>
+      <div class="file-actions">${/pdf/.test(mt) ? `<a href="${m.media_url}" target="_blank" rel="noopener" title="Preview"><i class="fa-solid fa-eye"></i></a>` : ''}<a href="${dl}" title="Download"><i class="fa-solid fa-download"></i></a></div></div>`;
+  }
+  // A customer's file that is not on disk yet: try the download once automatically; if it fails, show the reason and a Retry button (never a spinner forever).
+  async function fetchMedia(id) {
+    const card = document.querySelector(`[data-mstate="${id}"]`), m = MEDIA[id]; if (!m || BUSY.has(id)) return;
+    BUSY.add(id);
+    if (card) card.outerHTML = stateCard(m, 'loading', 'Downloading attachment…', false);
+    try {
+      const r = await App.api('/api/media-retry', { method: 'POST', json: { id }, quiet: true });
+      if (r && r.ok) { m.media_state = 'ready'; const c = document.querySelector(`[data-mstate="${id}"]`); if (c) c.outerHTML = mediaHtml(m); return; }
+      failCard(id, (r && r.error) || 'The file could not be downloaded.');
+    } catch (e) { failCard(id, (e && e.message) || 'The file could not be downloaded.'); }
+    finally { BUSY.delete(id); }
+  }
+  function failCard(id, why) { const c = document.querySelector(`[data-mstate="${id}"]`), m = MEDIA[id]; if (c && m) c.outerHTML = stateCard(m, 'failed', 'Download failed: ' + why, true); }
+  function autoFetch(id) { if (BUSY.has(id)) return; if (TRIED.has(id)) { failCard(id, 'previous attempt did not succeed.'); return; } TRIED.add(id); fetchMedia(id); }
+  document.getElementById('msgs').addEventListener('click', e => { const a = e.target.closest('[data-mretry]'); if (!a) return; e.preventDefault(); fetchMedia(+a.dataset.mretry); });
   const fmtSize = n => !n ? '' : n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
   // a preview that cannot be loaded (expired media, refused file) degrades to a note instead of a broken icon
   document.getElementById('msgs').addEventListener('error', e => {
     const t = e.target; if (!['IMG', 'VIDEO', 'AUDIO'].includes(t.tagName)) return;
-    const n = document.createElement('div'); n.className = 'text-muted small'; n.innerHTML = '<i class="fa-solid fa-paperclip"></i> media unavailable';
-    (t.closest('a') || t).replaceWith(n);
+    const el = t.closest('a, .audio-card') || t, id = (t.closest('[data-id]') || {}).dataset ? +t.closest('[data-id]').dataset.id : 0, m = MEDIA[id];
+    if (!m) { el.replaceWith(Object.assign(document.createElement('div'), { className: 'text-muted small', innerHTML: '<i class="fa-solid fa-paperclip"></i> media unavailable' })); return; }
+    const w = document.createElement('div'); w.innerHTML = stateCard(m, 'failed', 'This file cannot be shown. It may have expired or been refused.', m.dir === 'in'); el.replaceWith(w.firstElementChild);
   }, true);
   // Status indicators (WhatsApp style): clock = pending, ✓ sent, ✓✓ delivered, blue ✓✓ read, red ! failed.
   const STATUS_LABEL = { pending: 'Pending', sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Failed' };

@@ -1042,6 +1042,84 @@ $test(28, 'Channels page: N8N_WEBHOOK_SECRET is revealable by a Super Admin only
     $ar = $a->req('POST', '/dashboard/n8n-secret', ['headers' => ['X-CSRF-Token: ' . $a->token(), 'Accept: application/json']]);
     t_ok($ar['code'] >= 400 && !str_contains($ar['body'], $n8nSecret), 'an agent calling the endpoint directly is refused');
 });
+// ---------------------------------------------------------------------------------------------------- TEST 29
+$test(29, 'Inbound media: voice note, audio, image, PDF, Word, video; duplicates, missing id, failed download + retry, access control', 'auto', function () use ($app, &$CH, $C, $convId, $mock, $webhook, $inbound, $worker, $mockLog, $logCount, $one, $all, $msgs, &$mediaFiles, $tmp, $root, &$ids) {
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+    $ogg = "OggS\x00\x02" . str_repeat("\x00", 20) . "OpusHead" . str_repeat("\x01", 64);
+    $mp3 = "ID3\x03\x00\x00\x00\x00\x00\x00" . str_repeat("\xFF\xFB\x90\x00", 64);
+    $mp4 = "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" . str_repeat("\x00", 64);
+    $pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 10 10]/Parent 2 0 R>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF";
+    $docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    $docx = null;
+    if (class_exists(ZipArchive::class)) {
+        $zf = $tmp . '/t.docx'; $z = new ZipArchive(); $z->open($zf, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+        $z->addFromString('[Content_Types].xml', '<Types/>'); $z->addFromString('word/document.xml', '<w:document/>'); $z->close(); $docx = file_get_contents($zf);
+    } else { // ext-zip not installed here: a minimal stored-zip look-alike (local header + entry names) is enough for the structure check
+        $docx = "PK
+     " . str_repeat(" ", 18) . "[Content_Types].xmlPK" . str_repeat(" ", 26) . "word/document.xml" . str_repeat(" ", 32);
+    }
+    $files = [
+        'VN1' => ['audio', 'audio/ogg', $ogg, null, 'wamid.IN.VN1'], 'AU1' => ['audio', 'audio/mpeg', $mp3, 'song.mp3', 'wamid.IN.AU1'],
+        'IM1' => ['image', 'image/png', $png, null, 'wamid.IN.IM29'], 'PD1' => ['document', 'application/pdf', $pdf, 'offer.pdf', 'wamid.IN.PD29'],
+        'VD1' => ['video', 'video/mp4', $mp4, null, 'wamid.IN.VD1'],
+    ];
+    if ($docx) $files['DX1'] = ['document', $docxMime, $docx, 'letter.docx', 'wamid.IN.DX1'];
+    $mock('inbound', ['pnid' => $CH[1]['pnid'], 'to' => $C['alice'], 'ts' => time()]);
+    foreach ($files as $id => [$type, $mime, $bin, $fname, $wamid]) {
+        $mock('media', ['id' => "M29_$id", 'pnid' => $CH[1]['pnid'], 'mime' => $mime, 'b64' => base64_encode($bin)]);
+        $o = ['id' => "M29_$id", 'mime_type' => $mime, 'sha256' => hash('sha256', $bin)] + ($fname ? ['filename' => $fname] : []);
+        if ($type === 'audio') $o['voice'] = $id === 'VN1';
+        $webhook($inbound($CH[1], $C['alice'], 'Alice', ['id' => $wamid, 'type' => $type, $type => $o]));
+    }
+    $worker();
+    $cv = $convId($CH[1]['id'], $C['alice']);
+    $by = []; foreach ($msgs($app, $cv) as $m) $by[$m['id']] = $m;
+    $row = fn($w) => (int)$one('SELECT id FROM messages WHERE wamid=?', [$w]);
+    foreach ($files as $id => [$type, $mime, $bin, $fname, $wamid]) {
+        $mid = $row($wamid); $m = $by[$mid] ?? [];
+        $r = $app->get("/media?id=$mid");
+        t_ok(($m['media_state'] ?? '') === 'ready' && $r['code'] === 200 && $r['body'] === $bin && str_contains($r['head'], $mime) === (bool)preg_match('/^(image|video|audio|application\/pdf)/', $mime), "$type ($mime) is stored, shown as ready and served byte-identical");
+    }
+    t_ok(($by[$row('wamid.IN.VN1')]['media_mime'] ?? '') === 'audio/ogg' && ($by[$row('wamid.IN.VN1')]['type'] ?? '') === 'audio', 'the voice note is an audio message of type audio/ogg (the UI renders it as a voice message player)');
+    $rg = $app->req('GET', '/media?id=' . $row('wamid.IN.VN1'), ['headers' => ['Range: bytes=0-3']]);
+    t_ok($rg['code'] === 206 && $rg['body'] === 'OggS', 'audio supports Range requests, so the browser can show duration and seek');
+    $dl = $app->get('/media?id=' . $row('wamid.IN.PD29') . '&download=1');
+    t_ok(str_contains(strtolower($dl['head']), 'attachment') && str_contains($dl['head'], 'offer.pdf'), 'documents can be downloaded under their (sanitised) file name');
+    foreach ($all('SELECT storage_path FROM message_media WHERE storage_path IS NOT NULL') as $s) $mediaFiles[] = $root . '/storage/media/' . $s['storage_path'];
+
+    // duplicate delivery: one message, one media row, one download
+    $mark = $logCount();
+    $webhook($inbound($CH[1], $C['alice'], 'Alice', ['id' => 'wamid.IN.VN1', 'type' => 'audio', 'audio' => ['id' => 'M29_VN1', 'mime_type' => 'audio/ogg']]));
+    $worker();
+    $dups = array_filter($mockLog($mark), fn($e) => ($e['kind'] ?? '') === 'media_download');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE wamid=?', ['wamid.IN.VN1']) === 1 && (int)$one('SELECT COUNT(*) FROM message_media WHERE media_id=?', ['M29_VN1']) === 1 && count($dups) === 0, 'a duplicate webhook delivery creates no second message, no second media row and no second download');
+
+    // missing media id
+    $webhook($inbound($CH[1], $C['alice'], 'Alice', ['id' => 'wamid.IN.NOID', 'type' => 'audio', 'audio' => ['mime_type' => 'audio/ogg']]));
+    $worker();
+    $m = null; foreach ($msgs($app, $cv) as $x) if ((int)$x['id'] === $row('wamid.IN.NOID')) $m = $x;
+    t_ok($m && $m['media_state'] === 'unavailable' && $m['media_url'] === null, 'an audio message without a media id is stored and flagged "unavailable" (no endless loading state)');
+
+    // failed Meta download: message kept, state pending (retryable), retry reports the reason; later success turns it ready
+    $webhook($inbound($CH[1], $C['alice'], 'Alice', ['id' => 'wamid.IN.LATE', 'type' => 'image', 'image' => ['id' => 'M29_LATE', 'mime_type' => 'image/png', 'caption' => 'late file']]));
+    $worker();
+    $lid = $row('wamid.IN.LATE'); $m = null; foreach ($msgs($app, $cv) as $x) if ((int)$x['id'] === $lid) $m = $x;
+    t_ok($lid > 0 && $m && $m['media_state'] === 'pending' && $m['body'] === 'late file', 'when Meta’s download fails the message and caption are kept and the file is marked pending');
+    $r = $app->api('/api/media-retry', ['id' => $lid]);
+    t_ok(($r['json']['ok'] ?? true) === false && ($r['json']['error'] ?? '') !== '' && !str_contains($r['body'], $CH[1]['token']), 'Retry while Meta still fails returns a clear error (and no token)');
+    $mock('media', ['id' => 'M29_LATE', 'pnid' => $CH[1]['pnid'], 'mime' => 'image/png', 'b64' => base64_encode($png)]);
+    $r = $app->api('/api/media-retry', ['id' => $lid]);
+    t_ok(($r['json']['ok'] ?? false) === true && $app->get("/media?id=$lid")['body'] === $png, 'Retry after Meta recovers downloads the file and it is served');
+    foreach ($all('SELECT storage_path FROM message_media WHERE storage_path IS NOT NULL') as $s) $mediaFiles[] = $root . '/storage/media/' . $s['storage_path'];
+
+    // access control
+    $anon = new Client($app->base, 'anon29', $tmp);
+    $nr = $app->req('POST', '/api/media-retry', ['json' => ['id' => $lid]]);
+    t_ok($anon->get("/media?id=$lid")['code'] !== 200 && $anon->req('POST', '/api/media-retry', ['json' => ['id' => $lid]])['code'] >= 400, 'signed-out users can neither fetch media nor trigger a retry');
+    t_ok($nr['code'] >= 400, 'a retry without a CSRF token is refused');
+    t_ok($app->api('/api/media-retry', ['id' => 99999999])['code'] === 404 && $app->get('/media?id=99999999')['code'] === 404, 'an unknown media id is a 404 for both routes');
+    t_ok(!is_dir($root . '/public/storage') && !str_contains(json_encode($msgs($app, $cv)), 'storage/media'), 'storage paths never appear in thread JSON and storage is outside public/');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

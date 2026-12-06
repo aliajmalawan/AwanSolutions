@@ -97,6 +97,7 @@ return [
     ['POST', '/api/status',        [ChatController::class, 'setStatus'],     $perm('conversations.resolve')],
     ['POST', '/api/followup',      [ChatController::class, 'setFollowUp'],   $perm('conversations.reply')],
     ['GET',  '/media',             [ChatController::class, 'media'],         $auth],
+    ['POST', '/api/media-retry',   [ChatController::class, 'mediaRetry'],    $auth],
 
     // contacts
     ['GET',  '/contacts',          [ContactController::class, 'index'],   $auth],

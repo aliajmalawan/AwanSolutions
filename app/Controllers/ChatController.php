@@ -383,13 +383,29 @@ class ChatController
 
     // ---- media ----------------------------------------------------------------
     /** Authenticated media streaming; files live outside the web root. */
-    public function media(): void
+    /** One message's media row, only when the signed-in user may see that conversation (conv_scope keeps agents out of chats that are not theirs, even with a guessed id). */
+    private function mediaRow(int $id): array|false
     {
-        // conv_scope() keeps agents from fetching media of chats that are not theirs, even with a guessed id
         $st = db()->prepare('SELECT m.id, m.media_id, m.direction, m.channel_id, m.message_type, mm.storage_path AS media_path, mm.mime_type AS media_mime, mm.file_name AS media_filename
                              FROM messages m JOIN conversations cv ON cv.id=m.conversation_id LEFT JOIN message_media mm ON mm.message_id=m.id WHERE m.id=?' . conv_scope('cv'));
-        $st->execute([(int)input('id')]);
-        $m = $st->fetch();
+        $st->execute([$id]);
+        return $st->fetch();
+    }
+
+    /** Retry fetching a customer's attachment from Meta (the thread's "Retry" button). Same access rule as media(). */
+    public function mediaRetry(): void
+    {
+        if (!rate_limit('media-retry:' . (int)(auth_user()['id'] ?? 0), 30, 60, $wait)) json_out(['ok' => false, 'error' => 'Too many retries, try again in a moment.'], 429);
+        $m = $this->mediaRow((int)input('id'));
+        if (!$m) json_out(['ok' => false, 'error' => 'Not found'], 404);
+        $abs = MediaService::ensureLocal($m, Channel::find((int)$m['channel_id']));
+        if ($abs) json_out(['ok' => true, 'state' => 'ready']);
+        json_out(['ok' => false, 'state' => 'failed', 'error' => MediaService::$lastError ?: 'The file could not be downloaded.']);
+    }
+
+    public function media(): void
+    {
+        $m = $this->mediaRow((int)input('id'));
         if (!$m) { http_response_code(404); exit('Not found'); }
 
         $abs = MediaService::ensureLocal($m, Channel::find((int)$m['channel_id']));
@@ -545,6 +561,9 @@ class ChatController
     private function presentMessage(array $m): array
     {
         $hasMedia = $m['media_path'] || $m['media_id'];
+        $isMediaType = in_array($m['type'], ['image', 'video', 'audio', 'document', 'sticker'], true);
+        // ready = file is on disk; pending = customer media still to be (re)downloaded from Meta; unavailable = nothing to fetch (no media id / refused)
+        $state = $m['media_path'] ? 'ready' : (($m['media_id'] && $m['direction'] === 'in') ? 'pending' : ($isMediaType ? 'unavailable' : null));
         return [
             'id' => (int)$m['id'],
             'dir' => $m['direction'],
@@ -557,6 +576,7 @@ class ChatController
             'sender' => $m['sender'] ?? null,
             'at' => date('c', strtotime($m['at_ts'])),
             'media_url' => $hasMedia ? url('/media?id=' . (int)$m['id']) : null,
+            'media_state' => $state,
             'media_mime' => $m['media_mime'],
             'filename' => $m['media_filename'],
             'media_size' => $m['media_size'] !== null ? (int)$m['media_size'] : null,

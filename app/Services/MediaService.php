@@ -229,13 +229,17 @@ class MediaService
      * Make sure a message's media is on disk (retrying a failed inbound download lazily).
      * Returns absolute path or null.
      */
+    /** Why the last ensureLocal() call returned null (safe to show to staff: Meta/validation text, never a credential). */
+    public static ?string $lastError = null;
+
     public static function ensureLocal(array $msg, array $channel): ?string
     {
+        self::$lastError = null;
         if ($msg['media_path']) {
             $abs = self::absolute($msg['media_path']);
             if ($abs && is_file($abs)) return $abs;
         }
-        if (!$msg['media_id'] || $msg['direction'] !== 'in') return null;
+        if (!$msg['media_id'] || $msg['direction'] !== 'in') { self::$lastError = 'No media id was received for this message.'; return null; }
         try {
             $kind = $msg['message_type'] ?? null;
             [$bin, $mime] = Channel::service($channel)->downloadMedia($msg['media_id'], $kind ? self::limitBytes($kind === 'sticker' ? 'sticker' : $kind) : null);
@@ -246,6 +250,7 @@ class MediaService
             return self::absolute($rel);
         } catch (\Throwable $e) {
             log_error("media fetch failed for message {$msg['id']}: " . $e->getMessage());
+            self::$lastError = mb_substr($e->getMessage(), 0, 200);
             return null;
         }
     }

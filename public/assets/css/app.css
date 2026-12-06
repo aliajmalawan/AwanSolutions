@@ -370,3 +370,7 @@ body { font-feature-settings:'cv11','ss01'; letter-spacing:-.003em; text-renderi
   .conv-items { padding:.4rem .4rem 1rem; }
 }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; } }
+
+/* attachment states / audio */
+.media-state.failed .file-ic { color:#c0392b; } .media-state .file-actions a { white-space:nowrap; font-size:.85rem; }
+.audio-card { min-width:240px; max-width:100%; margin-bottom:.25rem; } .audio-card audio { height:38px; }
