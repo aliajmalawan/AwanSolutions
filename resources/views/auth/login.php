@@ -13,7 +13,7 @@
   <div class="card-body p-4">
     <div class="text-center mb-4">
       <?php $lg = \App\Services\BrandingService::url(); ?>
-      <div class="login-logo"><?php if ($lg): ?><img src="<?= e($lg) ?>" alt="" style="max-width:100%;max-height:100%;object-fit:contain"><?php else: ?><i class="fa-brands fa-whatsapp"></i><?php endif; ?></div>
+      <div class="login-logo"><?php if ($lg): ?><img src="<?= e($lg) ?>" alt="" ><?php else: ?><i class="fa-brands fa-whatsapp"></i><?php endif; ?></div>
       <h1 class="h4 mt-2 mb-0"><?= e(\App\Models\Setting::get('company_name', 'Awan Solutions')) ?></h1>
       <div class="text-muted small">Unified WhatsApp Inbox</div>
     </div>

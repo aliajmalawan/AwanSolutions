@@ -584,3 +584,9 @@ a.stat-link:hover .stat-card { box-shadow:var(--shadow-md); transform:translateY
 .ai-switch { border-left:4px solid var(--navy-3); } .ai-switch.is-on { border-left-color:#17A34A; } .ai-switch.is-off { border-left-color:#D92D20; background:#FFFAF9; }
 .ai-switch-ic { width:46px; height:46px; border-radius:14px; display:inline-flex; align-items:center; justify-content:center; font-size:1.2rem; background:#E3F6EA; color:#17A34A; }
 .ai-switch.is-off .ai-switch-ic { background:#FDE8E6; color:#D92D20; }
+
+/* Company logo: keep wide logos readable (box grows with the logo, white pad so dark logos show on the navy sidebar / gold login tile) */
+.brand-mark.has-logo { width:auto; min-width:34px; max-width:104px; height:38px; padding:3px 5px; background:rgba(255,255,255,.96); }
+.brand-mark.has-logo img { width:auto; max-width:100%; height:100%; }
+.login-logo:has(img) { width:auto; min-width:58px; max-width:200px; height:64px; padding:6px 10px; background:#fff; box-shadow:0 6px 20px rgba(0,0,0,.18); }
+.login-logo:has(img) img { width:auto; max-width:100%; height:100%; }

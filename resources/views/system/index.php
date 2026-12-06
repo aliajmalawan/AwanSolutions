@@ -34,7 +34,7 @@ $sw = fn($name, $id, $label, $help, $on) => '<div class="form-check form-switch 
                 <input type="file" name="company_logo" accept="image/png,image/jpeg,image/webp,image/gif" class="form-control" style="max-width:320px">
                 <?php if ($hasLogo): ?><div class="form-check"><input class="form-check-input" type="checkbox" name="remove_logo" value="1" id="rmLogo"><label class="form-check-label" for="rmLogo">Remove logo</label></div><?php endif; ?>
               </div>
-              <div class="form-text">PNG, JPG, WebP or GIF, up to 1 MB. Shown in the sidebar and on the sign-in page. SVG is not accepted.</div></div>
+              <div class="form-text">PNG, JPG, WebP or GIF, up to 2 MB. Shown in the sidebar and on the sign-in page. SVG is not accepted.</div></div>
           </div>
         </div></div>
 

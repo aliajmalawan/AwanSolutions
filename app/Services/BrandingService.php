@@ -9,7 +9,7 @@ use App\Models\Setting;
  */
 class BrandingService
 {
-    public const MAX_BYTES = 1048576;      // 1 MB upload
+    public const MAX_BYTES = 2097152;      // 2 MB upload
     private const MAX_SIDE = 4000;         // refuse absurd dimensions (decompression bombs)
     private const OUT_HEIGHT = 128;        // stored size: plenty for the sidebar and login page
 
@@ -34,13 +34,13 @@ class BrandingService
     {
         if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
             throw new \RuntimeException(match ($file['error'] ?? 0) {
-                UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'The logo is too large (max 1 MB).',
+                UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'The logo is too large (max 2 MB).',
                 default => 'The logo could not be uploaded. Please try again.',
             });
         }
         $tmp = (string)$file['tmp_name'];
         if (!is_uploaded_file($tmp)) throw new \RuntimeException('Invalid upload.');
-        if (filesize($tmp) > self::MAX_BYTES) throw new \RuntimeException('The logo is too large (max 1 MB).');
+        if (filesize($tmp) > self::MAX_BYTES) throw new \RuntimeException('The logo is too large (max 2 MB).');
         $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($tmp);
         if (!in_array($mime, ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], true)) throw new \RuntimeException('The logo must be a PNG, JPG, WebP or GIF image.');
         $info = @getimagesize($tmp);
