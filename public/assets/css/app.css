@@ -516,3 +516,8 @@ a.stat-link:hover .stat-card { box-shadow:var(--shadow-md); transform:translateY
 .window-closed .wc-text { flex:1; min-width:0; line-height:1.4; }
 .window-closed .btn { margin-left:0 !important; flex:none; white-space:nowrap; }
 @media (max-width:575.98px) { .window-closed { flex-wrap:wrap; } .window-closed .btn { width:100%; } }
+
+/* 24h-window banner: explanatory text hidden visually (kept for screen readers); only the icon and the template button show */
+.window-closed .wc-text { position:absolute !important; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; flex:none; }
+.window-closed { justify-content:space-between; }
+@media (max-width:575.98px) { .window-closed { flex-wrap:nowrap; } .window-closed .btn { width:auto; } }

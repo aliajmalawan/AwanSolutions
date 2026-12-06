@@ -75,7 +75,7 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
       <div class="window-closed d-none" id="windowBar">
         <i class="fa-solid fa-clock-rotate-left"></i>
         <span class="wc-text"><strong>24-hour reply window closed.</strong> <span id="windowSince"></span>WhatsApp only allows an approved template now.</span>
-        <button class="btn btn-sm btn-success" id="tplBtn2">Send template</button>
+        <button class="btn btn-sm btn-success" id="tplBtn2" title="The 24-hour reply window is closed — only an approved template can be sent">Send template</button>
       </div>
       <div class="composer" id="composer">
         <div id="attachPreview" class="small mb-1 d-none"></div>
