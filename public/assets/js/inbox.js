@@ -135,8 +135,9 @@
     aib.classList.toggle('d-none', !ai || !CAP.reply);
     if (ai) {
       aib.classList.toggle('btn-warning', ai.paused); aib.classList.toggle('btn-outline-primary', !ai.paused);
-      $('aiTxt').textContent = ai.paused ? 'Resume AI' : 'Take over';
-      aib.title = ai.paused ? 'The AI is paused for this chat (a human took over). Click to let the AI answer again.' : 'The AI is answering this chat. Click to take over and pause the AI.';
+      aib.disabled = !!ai.disabled;
+      $('aiTxt').textContent = ai.disabled ? 'AI off' : ai.paused ? 'Resume AI' : 'Take over';
+      if (ai.disabled) aib.title = 'AI auto-replies are switched off for all chats (Automation Settings).'; else aib.title = ai.paused ? 'The AI is paused for this chat (a human took over). Click to let the AI answer again.' : 'The AI is answering this chat. Click to take over and pause the AI.';
     }
     $('windowBar').classList.toggle('d-none', c.window_open || !CAP.reply);
     $('windowSince').textContent = !c.window_open && c.window_expires

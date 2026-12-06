@@ -70,6 +70,8 @@ sending again; reusing the ID with different data is rejected. A failed send is 
 its outcome may be ambiguous; investigate before submitting a genuinely new reply ID. Replies are subject to the
 WhatsApp 24-hour window and are refused while the AI is paused (Take over / agent reply) or the channel is not in AI mode. Assignment alone never blocks them (`assigned_to_human` is no longer returned). **Resume AI** releases a takeover.
 
+**Global AI switch.** Automation Settings has an "AI auto-reply" card (setting `ai_auto_reply_enabled`, default on). Turning it off stops AI auto-replies for every chat: inbound events are not queued for n8n, queued ones are skipped, and `/api/n8n/reply` answers 409 with reason `ai_switched_off`. Turning it on resumes AI for all chats in AI mode, except chats where an agent clicked Take over (those stay paused until Resume AI). Messages received while the switch was off are not replayed. Rules mode (keyword, welcome, away) is unaffected. Both changes are audit-logged (`automation.ai_switch`).
+
 ## Local test and deployment
 
 The acceptance suite includes an n8n test double and checks both event types, delivery/retry identity, reply

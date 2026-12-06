@@ -166,10 +166,14 @@ class N8nService
     public static function aiAllowed(array $row): ?string
     {
         if (($row['automation_mode'] ?? 'rules') !== 'ai') return 'automation_mode_not_ai';
+        if (!self::aiSwitchOn()) return 'ai_switched_off';            // Automation Settings → AI auto-reply master switch
         if ((int)($row['is_active'] ?? 1) !== 1) return 'channel_inactive';
         if ((int)($row['ai_paused'] ?? 0) === 1) return 'paused';
         return null;
     }
+
+    /** The global AI auto-reply switch (Automation Settings). Anything other than an explicit '0' counts as on. */
+    public static function aiSwitchOn(): bool { return \App\Models\Setting::get('ai_auto_reply_enabled', '1') !== '0'; }
 
     /** AI state of one conversation for the inbox header (null unless the channel runs in AI mode and n8n is configured). */
     public static function aiState(int $convId): ?array
@@ -181,7 +185,7 @@ class N8nService
             $r = $st->fetch();
         } catch (\Throwable $e) { return null; } // migration 012 not applied yet
         if (!$r || $r['automation_mode'] !== 'ai') return null;
-        return ['paused' => (int)$r['ai_paused'] === 1, 'reason' => $r['ai_paused_reason']];
+        return ['paused' => (int)$r['ai_paused'] === 1, 'reason' => $r['ai_paused_reason'], 'disabled' => !self::aiSwitchOn()];
     }
 
     /** Called inside the inbound-message transaction: queue message.received for an eligible customer text message. */

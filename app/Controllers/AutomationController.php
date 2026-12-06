@@ -14,6 +14,7 @@ class AutomationController
             'title' => 'Automation Settings', 'active' => 'automation',
             's' => Setting::all(), 'rules' => $rules, 'channels' => Channel::all(),
             'openNow' => \App\Services\AutomationService::withinBusinessHours(),
+            'aiOn' => \App\Services\N8nService::aiSwitchOn(), 'aiReady' => \App\Services\N8nService::configured(),
         ]);
     }
 
@@ -39,6 +40,17 @@ class AutomationController
         ]);
         AuditService::log('automation.settings', 'settings', null, 'welcome=' . $on('auto_welcome_enabled') . ' away=' . $on('auto_away_enabled') . ' assign=' . $on('auto_assign_enabled'));
         flash('success', 'Automation settings saved.');
+        redirect('/automation');
+    }
+
+    /** The AI (n8n) master switch: one click turns the AI auto-reply off for every chat, or back on for every chat. */
+    public function aiSwitch(): void
+    {
+        $on = input('enabled') === '1';
+        Setting::set(['ai_auto_reply_enabled' => $on ? '1' : '0']);
+        AuditService::log('automation.ai_switch', 'settings', null, $on ? 'AI auto-replies switched ON for all chats' : 'AI auto-replies switched OFF for all chats');
+        flash($on ? 'success' : 'warning', $on ? 'AI auto-replies are ON: the AI answers every eligible chat again (chats a human took over stay paused until resumed).'
+                                              : 'AI auto-replies are OFF for all chats. Customers will not get AI answers until you switch it back on.');
         redirect('/automation');
     }
 

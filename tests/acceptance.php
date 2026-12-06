@@ -1178,6 +1178,59 @@ $test(30, 'AI keeps replying after assignment; only an explicit takeover (or an 
     $cvR = $convId($CH[2]['id'], $C['alice']);
     $rc = $app->json('/api/messages?conversation_id=' . $cvR)['conversation'] ?? []; t_ok(array_key_exists('ai', $rc) && $rc['ai'] === null, 'a channel in Rules mode shows no AI control');
 });
+// ---------------------------------------------------------------------------------------------------- TEST 31
+$test(31, 'Automation Settings: AI auto-reply master switch stops / restores the AI for every chat (takeovers kept, rules untouched)', 'auto', function () use ($app, $appBase, $tmp, &$CH, &$ids, $C, $convId, $customerWrites, $n8nControl, $n8nLog, $n8nSecret, $logCount, $sendsSince, $one, $all, $pdo) {
+    $machine = new Client($appBase, 'n8n-machine31', $tmp);
+    $post = fn(array $b) => $machine->req('POST', '/api/n8n/reply', ['raw' => json_encode($b), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    $n8nControl('reset');
+    $app->form('/channels/automation', ['id' => $CH[1]['id'], 'mode' => 'ai']);
+    $setting = fn() => $one("SELECT svalue FROM settings WHERE skey='ai_auto_reply_enabled'");
+    $events = fn(int $cv) => count(array_filter($n8nLog(), fn($e) => ($e['body']['event_type'] ?? '') === 'message.received' && (int)($e['body']['conversation_id'] ?? 0) === $cv));
+    $mk = function (string $phone, string $name, string $wamid) use ($CH, $convId, $customerWrites, $one) {
+        $customerWrites($CH[1], $phone, $name, 'Hello', $wamid); $cv = $convId($CH[1]['id'], $phone);
+        return [$cv, fn(string $rid, string $text = 'AI answer') => ['reply_id' => $rid, 'conversation_id' => $cv, 'contact_id' => (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cv]), 'channel_id' => (int)$CH[1]['id'], 'phone' => $phone, 'text' => $text]];
+    };
+    t_ok(!in_array($setting(), ['0'], true), 'the switch starts ON (default)');
+    t_ok(str_contains($app->get('/automation')['body'], 'Turn AI off for all chats') && str_contains($app->get('/automation')['body'], 'ON for all chats'), 'the Automation Settings page offers “Turn AI off for all chats”');
+
+    // two chats while ON: A (assigned to an agent) and B (a human explicitly took over)
+    [$a, $bodyA] = $mk('923001110401', 'Ayesha', 'wamid.T31.A1'); [$b, $bodyB] = $mk('923001110402', 'Bilal', 'wamid.T31.B1');
+    $app->api('/api/assign', ['conversation_id' => $a, 'agent_id' => $ids['agent1']]);
+    $app->api('/api/ai/pause', ['conversation_id' => $b]);
+    t_ok($events($a) === 1 && $events($b) === 1, 'while ON, both chats reached n8n');
+
+    // OFF for everyone
+    $r = $app->form('/automation/ai', ['enabled' => '0']);
+    t_ok($r['code'] === 302 && $setting() === '0', 'Turn off: the setting is stored (OFF)');
+    t_ok($one("SELECT svalue FROM settings WHERE skey='automation_enabled'") !== '0', 'the keyword / welcome / away master switch is untouched');
+    t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='automation.ai_switch'") >= 1, 'switching is audit-logged');
+    $customerWrites($CH[1], '923001110401', 'Ayesha', 'Are you there?', 'wamid.T31.A2');
+    $m = $logCount(); $x = $post($bodyA('t31-off-0001'));
+    t_ok($events($a) === 1 && $x['code'] === 409 && ($x['json']['reason'] ?? '') === 'ai_switched_off' && count($sendsSince($m)) === 0, 'OFF: an assigned chat gets no n8n event and an AI reply is refused (409 ai_switched_off), nothing sent');
+    $customerWrites($CH[1], '923001110403', 'Chand', 'New customer', 'wamid.T31.C1'); $c = $convId($CH[1]['id'], '923001110403');
+    t_ok($events($c) === 0, 'OFF: a brand-new chat does not reach n8n either');
+    t_ok(($app->json('/api/messages?conversation_id=' . $a)['conversation']['ai']['disabled'] ?? false) === true, 'OFF: the inbox shows the AI as off');
+    t_ok(str_contains($app->get('/automation')['body'], 'Turn AI on for all chats') && str_contains($app->get('/automation')['body'], 'OFF for all chats'), 'the page now offers “Turn AI on for all chats”');
+
+    // ON again for everyone
+    $r = $app->form('/automation/ai', ['enabled' => '1']);
+    t_ok($r['code'] === 302 && $setting() === '1', 'Turn on: the setting is stored (ON)');
+    $customerWrites($CH[1], '923001110401', 'Ayesha', 'Hello again', 'wamid.T31.A3');
+    $m = $logCount(); $x = $post($bodyA('t31-on-0001'));
+    t_ok($events($a) === 2 && $x['code'] === 200 && count($sendsSince($m)) === 1, 'ON: the assigned chat reaches n8n again and the AI reply is sent');
+    $customerWrites($CH[1], '923001110402', 'Bilal', 'Hello again', 'wamid.T31.B2');
+    $m = $logCount(); $x = $post($bodyB('t31-on-0002'));
+    t_ok($events($b) === 1 && $x['code'] === 409 && ($x['json']['reason'] ?? '') === 'paused' && count($sendsSince($m)) === 0, 'ON: a chat a human took over stays paused (the switch does not override Take over)');
+    $customerWrites($CH[1], '923001110403', 'Chand', 'Anyone?', 'wamid.T31.C2');
+    t_ok($events($c) === 1, 'ON: the new chat now reaches n8n');
+
+    // permissions
+    $agent = $ids['c1'];
+    $d = $agent->form('/automation/ai', ['enabled' => '0']);
+    t_ok($d['code'] >= 300 && $setting() === '1', 'an agent without automation permission cannot switch the AI off');
+    $no = $app->req('POST', '/automation/ai', ['form' => ['enabled' => '0']]);
+    t_ok($no['code'] >= 400 && $setting() === '1', 'without a CSRF token the request is refused');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

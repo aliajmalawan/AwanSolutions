@@ -34,6 +34,7 @@ class Setting
         'hours_start' => '09:00',
         'hours_end' => '18:00',
         'hours_days' => '1,2,3,4,5',   // ISO weekdays, 1 = Monday
+        'ai_auto_reply_enabled' => '1', // AI (n8n) master switch: off = the AI answers no chat at all (per-chat takeovers are kept and apply again when it is switched back on)
         'automation_enabled' => '1',   // master switch: off = no automatic replies, assignment or follow-up marking at all
         'auto_followup_hours' => '0',  // 0 = off; otherwise flag chats whose customer has waited this long without a human reply
         'auto_assign_enabled' => '0',  // round-robin to online agents

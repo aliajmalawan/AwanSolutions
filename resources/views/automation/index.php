@@ -9,6 +9,25 @@ $matchLabels = ['contains' => 'contains', 'exact' => 'is exactly', 'starts_with'
     <div class="sub">Automatic replies are real WhatsApp messages and appear in the chat tagged “Automatic reply”.
       Right now you are <strong><?= $openNow ? 'inside' : 'outside' ?></strong> business hours.</div></div></div>
 
+  <div class="card mb-3 ai-switch <?= $aiOn ? 'is-on' : 'is-off' ?>"><div class="card-body d-flex flex-wrap align-items-center gap-3">
+    <span class="ai-switch-ic"><i class="fa-solid fa-robot"></i></span>
+    <div style="flex:1 1 380px;min-width:0">
+      <div class="fw-semibold fs-6">AI auto-reply (n8n)
+        <span class="badge <?= $aiOn ? 'text-bg-success' : 'text-bg-danger' ?> ms-1"><?= $aiOn ? 'ON for all chats' : 'OFF for all chats' ?></span></div>
+      <div class="text-muted small">
+        <?php if ($aiOn): ?>The AI answers customer messages on every number set to “AI (n8n)”, including chats assigned to an agent. Chats where a human clicked <em>Take over</em> stay paused.
+        <?php else: ?>The AI is stopped everywhere: no customer message is sent to n8n and no AI reply is accepted. Switch it on to let the AI answer all chats again.<?php endif; ?>
+        <?php if (!$aiReady): ?><br><span class="text-warning"><i class="fa-solid fa-triangle-exclamation"></i> n8n is not configured on this server (N8N_WEBHOOK_URL / N8N_WEBHOOK_SECRET), so the AI cannot answer yet.</span><?php endif; ?>
+        Keyword, welcome and away rules below are not affected.</div>
+    </div>
+    <form method="post" action="<?= url('/automation/ai') ?>" class="m-0"
+          data-confirm="<?= e($aiOn ? 'The AI will stop answering ALL chats until you switch it back on.' : 'The AI will start answering customers in all eligible chats again.') ?>"
+          data-confirm-title="<?= $aiOn ? 'Turn AI auto-reply OFF?' : 'Turn AI auto-reply ON?' ?>" data-confirm-ok="<?= $aiOn ? 'Turn off' : 'Turn on' ?>">
+      <?= csrf_field() ?><input type="hidden" name="enabled" value="<?= $aiOn ? '0' : '1' ?>">
+      <button class="btn <?= $aiOn ? 'btn-outline-danger' : 'btn-success' ?>"><i class="fa-solid fa-power-off me-1"></i><?= $aiOn ? 'Turn AI off for all chats' : 'Turn AI on for all chats' ?></button>
+    </form>
+  </div></div>
+
   <form method="post" action="<?= url('/automation') ?>" class="mb-4">
     <?= csrf_field() ?>
     <div class="row g-3">

@@ -56,6 +56,7 @@ return [
     // automation
     ['GET',  '/automation',              [AutomationController::class, 'index'],      $perm('automation.manage')],
     ['POST', '/automation',              [AutomationController::class, 'save'],       $perm('automation.manage')],
+    ['POST', '/automation/ai',           [AutomationController::class, 'aiSwitch'],   $perm('automation.manage')],
     ['POST', '/automation/rules',        [AutomationController::class, 'ruleStore'],  $perm('automation.manage')],
     ['POST', '/automation/rules/toggle', [AutomationController::class, 'ruleToggle'], $perm('automation.manage')],
     ['POST', '/automation/rules/delete', [AutomationController::class, 'ruleDelete'], $perm('automation.manage')],
