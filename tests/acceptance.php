@@ -945,7 +945,7 @@ $test(25, 'Dashboard and System Settings show whether n8n is connected, active, 
     $has = fn(array $s, string $needle) => count(array_filter($s['issues'], fn($i) => str_contains($i, $needle))) === 1;
     $dash = $app->get('/')['body']; $sys = $app->get('/system')['body'];
     $s = $status();
-    t_ok($s['verdict'] === 'active' && str_contains($dash, 'n8n AI:') && str_contains($dash, 'Connected and active'), 'admin Dashboard: “Connected and active” once n8n accepted an event and a channel is in AI mode (verdict: ' . $s['verdict'] . ')');
+    t_ok($s['verdict'] === 'active' && !str_contains($dash, 'n8n AI:') && str_contains($sys, 'Connected and active'), 'verdict is “active” once n8n accepted an event and a channel is in AI mode; the Dashboard no longer carries the n8n card, System Settings does (verdict: ' . $s['verdict'] . ')');
     t_ok(str_contains($sys, 'n8n integration') && str_contains($sys, 'Last delivery to n8n') && str_contains($sys, 'Last reply from n8n') && str_contains($sys, 'Channels in AI mode'), 'System Settings lists the integration, last delivery, last reply and AI channels');
     t_ok(!str_contains($ids['c1']->get('/')['body'], 'n8n AI:'), 'agents do not see the n8n status card');
     t_ok(!str_contains($dash . $sys, $n8nSecret) && !str_contains($dash . $sys, $env['N8N_WEBHOOK_URL']), 'neither page shows the secret or the full webhook URL');
@@ -954,7 +954,7 @@ $test(25, 'Dashboard and System Settings show whether n8n is connected, active, 
     $pdo->exec("INSERT INTO n8n_outbox (event_id,event_type,conversation_id,payload_json,status,attempts,last_http_status,last_error,next_attempt_at) VALUES ('00000000-0000-0000-0000-0000000000a1','message.received',1,'{}','pending',2,401,'n8n answered HTTP 401',NOW() + INTERVAL 1 HOUR)");
     $s = $status();
     t_ok($s['verdict'] === 'not_connected' && $s['state'] === 'bad' && $has($s, 'Header Auth'), 'HTTP 401 from n8n → “Not connected” and the fix names the Header Auth secret');
-    t_ok(str_contains($app->get('/')['body'], 'Not connected'), '… and the Dashboard shows it');
+    t_ok(str_contains($app->get('/system')['body'], 'Not connected') && !str_contains($app->get('/')['body'], 'Not connected'), '… System Settings shows it; the Dashboard does not');
     $pdo->exec("UPDATE n8n_outbox SET last_http_status=404 WHERE event_id='00000000-0000-0000-0000-0000000000a1'");
     t_ok($has($status(), 'workflow is not active'), 'HTTP 404 → the fix says the URL is wrong or the workflow is not active');
     $pdo->exec("UPDATE n8n_outbox SET last_http_status=NULL, last_error='Connection error: could not resolve host' WHERE event_id='00000000-0000-0000-0000-0000000000a1'");
@@ -1029,16 +1029,16 @@ $test(27, 'Channels page: callback URL + verify token card (token only for Super
     t_ok($ar['code'] >= 400 && !str_contains($ar['body'], $verifyToken), 'an agent calling the reveal endpoint directly is refused');
 });
 // ---------------------------------------------------------------------------------------------------- TEST 28
-$test(28, 'Dashboard: N8N_WEBHOOK_SECRET is revealable by a Super Admin only, on request, never in the page', 'auto', function () use ($app, &$ids, $n8nSecret, $one) {
-    $d = $app->get('/');
-    t_ok($d['code'] === 200 && str_contains($d['body'], 'id="n8nSecretToggle"') && !str_contains($d['body'], $n8nSecret), 'the Super Admin sees Show/Copy on the dashboard, and the secret is not in the HTML');
+$test(28, 'Channels page: N8N_WEBHOOK_SECRET is revealable by a Super Admin only, on request, never in the page', 'auto', function () use ($app, &$ids, $n8nSecret, $one) {
+    $d = $app->get('/channels');
+    t_ok($d['code'] === 200 && str_contains($d['body'], 'id="n8nSecretToggle"') && !str_contains($d['body'], $n8nSecret) && !str_contains($app->get('/')['body'], 'n8nSecretToggle'), 'the Super Admin sees Show/Copy on the Channels page (not on the Dashboard), and the secret is not in the HTML');
     $no = $app->req('POST', '/dashboard/n8n-secret');
     t_ok($no['code'] >= 400 && !str_contains($no['body'], $n8nSecret), 'reveal without a CSRF token is refused');
     $ok = $app->req('POST', '/dashboard/n8n-secret', ['headers' => ['X-CSRF-Token: ' . $app->token(), 'Accept: application/json']]);
     t_ok(($ok['json']['ok'] ?? false) === true && ($ok['json']['secret'] ?? '') === $n8nSecret && str_contains(strtolower($ok['head']), 'no-store'), 'with CSRF the Super Admin gets exactly the configured secret (no-store)');
     t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='n8n.secret_reveal' AND details NOT LIKE ?", ['%' . $n8nSecret . '%']) >= 1, 'the reveal is audit-logged without the value');
     $a = $ids['c1'];
-    t_ok(!str_contains($a->get('/')['body'], 'n8nSecretToggle'), 'an agent’s dashboard has no secret controls');
+    t_ok(!str_contains($a->get('/channels')['body'], 'n8nSecretToggle'), 'an agent’s Channels page has no secret controls');
     $ar = $a->req('POST', '/dashboard/n8n-secret', ['headers' => ['X-CSRF-Token: ' . $a->token(), 'Accept: application/json']]);
     t_ok($ar['code'] >= 400 && !str_contains($ar['body'], $n8nSecret), 'an agent calling the endpoint directly is refused');
 });

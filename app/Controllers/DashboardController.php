@@ -35,9 +35,7 @@ class DashboardController
                  WHERE u.status='active' GROUP BY u.id ORDER BY open_count DESC, u.name")->fetchAll();
         }
 
-        $n8n = null;
-        if (can('system.manage')) { try { $n8n = \App\Services\N8nService::status(); } catch (\Throwable $e) { $n8n = null; } }
-        view('dashboard/index', ['title' => 'Dashboard', 'active' => 'dashboard', 'stats' => $stats, 'perChannel' => $perChannel, 'perAgent' => $perAgent, 'n8n' => $n8n]);
+        view('dashboard/index', ['title' => 'Dashboard', 'active' => 'dashboard', 'stats' => $stats, 'perChannel' => $perChannel, 'perAgent' => $perAgent]);
     }
 
     /** Super Admin only: return N8N_WEBHOOK_SECRET on request (never part of the page HTML). POST + CSRF, rate-limited, no-store, audited without the value. */
