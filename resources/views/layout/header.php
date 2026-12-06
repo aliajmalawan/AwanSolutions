@@ -19,7 +19,7 @@ $sections = [
         ['inbox',     '/inbox',     'fa-comments',       'Live Inbox',           null],
     ],
     'Manage' => [
-        ['channels',  '/channels',  'fa-mobile-screen',  'WhatsApp Channels',    'channels.view'],
+        ['channels',  '/channels',  'fa-mobile-screen',  'Channels',   'channels.view'],
         ['contacts',  '/contacts',  'fa-address-book',   'Contacts',             null],
         ['agents',    '/agents',    'fa-user-group',     'Agents & Teams',       'users.manage|teams.manage|permissions.manage'],
         ['templates', '/templates', 'fa-file-lines',     'Message Templates',    null],
