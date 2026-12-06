@@ -113,6 +113,12 @@ class SystemController
 
         ['pending' => $pending, 'failed' => $failed] = WebhookService::counts();
         $add('Webhook events', $failed ? 'bad' : ($pending > 20 ? 'warn' : 'ok'), "$pending pending, $failed failed");
+        try { // n8n integration: connected / active / what is wrong (never contacts n8n, never shows secrets)
+            $n8n = \App\Services\N8nService::status();
+            $add('n8n integration', $n8n['state'], $n8n['headline']);
+            foreach ($n8n['rows'] as [$l, $st, $d]) $add('— ' . $l, $st, $d);
+            foreach ($n8n['issues'] as $i) $add('— To fix', 'warn', $i);
+        } catch (\Throwable $e) { $add('n8n integration', 'warn', 'Status unavailable: ' . redact_secrets($e->getMessage())); }
         $last = db()->query("SELECT created_at, http_status FROM api_logs WHERE direction='in' ORDER BY id DESC LIMIT 1")->fetch();
         $add('Last webhook received', $last ? ($last['http_status'] == 200 ? 'ok' : 'warn') : 'warn', $last ? $last['created_at'] . " (HTTP {$last['http_status']})" : 'Never');
         $cron = @file_get_contents(__DIR__ . '/../../storage/logs/cron_last.txt');

@@ -133,6 +133,9 @@ CREATE TABLE `conversations` (
   `resolved_by_user_id` int(11) DEFAULT NULL,
   `follow_up_at` timestamp NULL DEFAULT NULL,
   `follow_up_reason` varchar(160) DEFAULT NULL,
+  `ai_paused` tinyint(1) NOT NULL DEFAULT 0,
+  `ai_paused_reason` varchar(40) DEFAULT NULL,
+  `ai_paused_at` datetime DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_conv_channel_contact` (`channel_id`,`contact_id`),
   KEY `contact_id` (`contact_id`),
@@ -252,6 +255,7 @@ CREATE TABLE `messages` (
   `error_message` text DEFAULT NULL,
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   `is_auto` tinyint(1) NOT NULL DEFAULT 0,
+  `sender_type` enum('customer','agent','automation','ai') DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_messages_wamid` (`wamid`),
   KEY `idx_msg_conv` (`conversation_id`,`id`),
@@ -273,6 +277,49 @@ CREATE TABLE `migrations` (
   `name` varchar(150) NOT NULL,
   `applied_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8 */;
+CREATE TABLE `n8n_outbox` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `event_id` char(36) NOT NULL,
+  `event_type` varchar(40) NOT NULL,
+  `conversation_id` int(11) NOT NULL,
+  `message_id` bigint(20) DEFAULT NULL,
+  `payload_json` mediumtext NOT NULL,
+  `status` enum('pending','sending','sent','failed','skipped') NOT NULL DEFAULT 'pending',
+  `attempts` int(11) NOT NULL DEFAULT 0,
+  `next_attempt_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `locked_at` datetime DEFAULT NULL,
+  `last_http_status` smallint(6) DEFAULT NULL,
+  `last_error` varchar(500) DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `sent_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_n8n_outbox_event` (`event_id`),
+  KEY `idx_n8n_outbox_due` (`status`,`next_attempt_at`),
+  KEY `idx_n8n_outbox_conv` (`conversation_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8 */;
+CREATE TABLE `n8n_replies` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `reply_id` varchar(100) NOT NULL,
+  `conversation_id` int(11) NOT NULL,
+  `channel_id` int(11) NOT NULL,
+  `message_id` bigint(20) DEFAULT NULL,
+  `request_hash` char(64) DEFAULT NULL,
+  `status` enum('reserved','sent','failed','rejected') NOT NULL DEFAULT 'reserved',
+  `wamid` varchar(100) DEFAULT NULL,
+  `error` varchar(500) DEFAULT NULL,
+  `attempts` int(11) NOT NULL DEFAULT 1,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_n8n_replies_reply` (`reply_id`),
+  KEY `idx_n8n_replies_conv` (`conversation_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
@@ -418,6 +465,7 @@ CREATE TABLE `whatsapp_channels` (
   `webhook_checked_at` datetime DEFAULT NULL,
   `last_webhook_at` datetime DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `automation_mode` enum('off','ai','rules') NOT NULL DEFAULT 'rules',
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_channels_phone_number_id` (`phone_number_id`),
@@ -534,16 +582,18 @@ UNLOCK TABLES;
 
 LOCK TABLES `migrations` WRITE;
 /*!40000 ALTER TABLE `migrations` DISABLE KEYS */;
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('001_create_tables.sql','2026-12-03 09:05:49');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('002_multi_number_support.sql','2026-12-03 09:05:49');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('003_platform_modules.sql','2026-12-03 09:05:50');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('004_roles_and_security.sql','2026-12-03 09:05:50');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('005_channel_management.sql','2026-12-03 09:05:50');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('006_webhook_events.sql','2026-12-03 09:05:50');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('007_normalized_schema.php','2026-12-03 09:05:54');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('008_resolution_tracking.php','2026-12-03 09:05:54');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('009_follow_up.php','2026-12-03 09:05:54');
-INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('010_rate_limits.php','2026-12-03 09:05:54');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('001_create_tables.sql','2026-12-06 07:24:38');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('002_multi_number_support.sql','2026-12-06 07:24:38');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('003_platform_modules.sql','2026-12-06 07:24:39');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('004_roles_and_security.sql','2026-12-06 07:24:39');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('005_channel_management.sql','2026-12-06 07:24:39');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('006_webhook_events.sql','2026-12-06 07:24:39');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('007_normalized_schema.php','2026-12-06 07:24:42');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('008_resolution_tracking.php','2026-12-06 07:24:42');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('009_follow_up.php','2026-12-06 07:24:42');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('010_rate_limits.php','2026-12-06 07:24:42');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('011_template_visibility.php','2026-12-06 07:24:42');
+INSERT INTO `migrations` (`name`, `applied_at`) VALUES ('012_n8n_integration.php','2026-12-06 07:24:42');
 /*!40000 ALTER TABLE `migrations` ENABLE KEYS */;
 UNLOCK TABLES;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;

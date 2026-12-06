@@ -35,6 +35,8 @@ class DashboardController
                  WHERE u.status='active' GROUP BY u.id ORDER BY open_count DESC, u.name")->fetchAll();
         }
 
-        view('dashboard/index', ['title' => 'Dashboard', 'active' => 'dashboard', 'stats' => $stats, 'perChannel' => $perChannel, 'perAgent' => $perAgent]);
+        $n8n = null;
+        if (can('system.manage')) { try { $n8n = \App\Services\N8nService::status(); } catch (\Throwable $e) { $n8n = null; } }
+        view('dashboard/index', ['title' => 'Dashboard', 'active' => 'dashboard', 'stats' => $stats, 'perChannel' => $perChannel, 'perAgent' => $perAgent, 'n8n' => $n8n]);
     }
 }

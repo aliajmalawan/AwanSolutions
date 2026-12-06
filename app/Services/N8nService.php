@@ -268,6 +268,100 @@ class N8nService
         } catch (\Throwable) { return ['pending' => 0, 'failed' => 0]; }
     }
 
+    // ------------------------------------------------------------------ status for the dashboard / System Settings
+    /**
+     * Plain-language state of the integration, derived from configuration, channel modes and what really happened
+     * (outbox deliveries to n8n, replies received from n8n). It never contacts n8n and never reveals a secret.
+     * @return array{verdict:string,state:string,headline:string,issues:string[],rows:array<int,array{0:string,1:string,2:string}>}
+     */
+    public static function status(): array
+    {
+        $rows = []; $issues = [];
+        $row = function (string $label, string $state, string $detail) use (&$rows) { $rows[] = [$label, $state, $detail]; };
+        $inUse = trim((string)env('N8N_WEBHOOK_URL', '')) !== '' || self::secret() !== '';
+        $done = function (string $verdict, string $state, string $headline) use (&$issues, &$rows, &$inUse) {
+            return ['verdict' => $verdict, 'state' => $state, 'headline' => $headline, 'issues' => $issues, 'rows' => $rows, 'in_use' => $inUse];
+        };
+
+        // 1) database migration
+        try {
+            $migrated = (bool)db()->query("SHOW COLUMNS FROM whatsapp_channels LIKE 'automation_mode'")->fetch() && (bool)db()->query("SHOW TABLES LIKE 'n8n_outbox'")->fetch();
+        } catch (\Throwable) { $migrated = false; }
+        if (!$migrated) {
+            $row('Database', 'bad', 'Migration 012_n8n_integration has not been applied');
+            $issues[] = 'Run “php database/migrate.php” on the server (take a database backup first).';
+            return $done('needs_migration', 'bad', 'Not connected — database migration 012 is missing');
+        }
+        $row('Database', 'ok', 'Migration 012 applied');
+
+        // 2) configuration (names only, never values)
+        $rawUrl = trim((string)env('N8N_WEBHOOK_URL', ''));
+        $secret = self::secret();
+        if ($rawUrl === '') { $row('N8N_WEBHOOK_URL', 'bad', 'Not set'); $issues[] = 'Set N8N_WEBHOOK_URL to the https “Production URL” of the n8n webhook node.'; }
+        elseif (self::url() === '') { $row('N8N_WEBHOOK_URL', 'bad', 'Set, but not accepted (must be https://, without a username/password)'); $issues[] = 'Fix N8N_WEBHOOK_URL: it must start with https:// and contain no credentials.'; }
+        else { $row('N8N_WEBHOOK_URL', 'ok', 'Set (' . (parse_url(self::url(), PHP_URL_HOST) ?: 'host') . ')'); }
+        if ($secret === '') { $row('N8N_WEBHOOK_SECRET', 'bad', 'Not set'); $issues[] = 'Set N8N_WEBHOOK_SECRET to the same value as the Header Auth credential in n8n.'; }
+        elseif (strlen($secret) < 16 || str_contains($secret, "\r") || str_contains($secret, "\n")) { $row('N8N_WEBHOOK_SECRET', 'bad', 'Set, but too short (<16 characters) or contains a line break'); $issues[] = 'Use a secret of 16+ characters on a single line, identical in n8n.'; }
+        else { $row('N8N_WEBHOOK_SECRET', 'ok', 'Set'); }
+        $configured = self::configured();
+        $inUse = $rawUrl !== '' || $secret !== '';
+
+        // 3) which channels hand their chats to the AI
+        $modes = self::channelModes();
+        $aiNames = db()->query("SELECT channel_name FROM whatsapp_channels WHERE automation_mode='ai' AND is_active=1 ORDER BY id")->fetchAll(\PDO::FETCH_COLUMN);
+        if ($aiNames) $inUse = true;
+        if ($aiNames) $row('Channels in AI mode', 'ok', implode(', ', array_map(fn($n) => (string)$n, $aiNames)));
+        else { $row('Channels in AI mode', 'warn', 'None — every channel is on “Rules” or “Off”'); $issues[] = 'Open WhatsApp Channels and set the number that n8n should answer to “AI (n8n)”.'; }
+
+        // 4) what happened when this inbox called n8n
+        $q = db()->query("SELECT status, attempts, last_http_status, last_error, created_at, sent_at FROM n8n_outbox WHERE attempts>0 ORDER BY id DESC LIMIT 1")->fetch();
+        $counts = db()->query("SELECT SUM(status='sent' AND sent_at >= NOW() - INTERVAL 24 HOUR) s24, SUM(status IN ('pending','sending')) p, SUM(status='failed') f FROM n8n_outbox")->fetch();
+        $lastOk = db()->query("SELECT MAX(sent_at) FROM n8n_outbox WHERE status='sent'")->fetchColumn();
+        $delivered = false; $deliveryKnown = false;
+        if ($q) {
+            $deliveryKnown = true;
+            if ($q['status'] === 'sent') { $delivered = true; $row('Last delivery to n8n', 'ok', 'Delivered ' . fmt_datetime((string)$q['sent_at'])); }
+            elseif ($q['status'] === 'skipped') { $delivered = $lastOk !== null; $row('Last delivery to n8n', 'warn', 'Skipped: a human had taken over the chat'); }
+            else {
+                $http = (int)$q['last_http_status'];
+                $why = match (true) {
+                    in_array($http, [401, 403], true) => 'n8n rejected the Header Auth value. N8N_WEBHOOK_SECRET must equal the credential used by the n8n webhook node.',
+                    $http === 404 => 'n8n answered 404: the URL is wrong, or the workflow is not active (use the Production URL and activate/publish the workflow).',
+                    $http >= 500 => "n8n answered HTTP $http: the workflow ran into an error. Check its Executions list.",
+                    $http >= 400 => "n8n answered HTTP $http and refused the event. Check the webhook node settings.",
+                    default => 'This server could not reach n8n: ' . ($q['last_error'] ?: 'no answer') . ' (check the URL, DNS/SSL and that n8n is running).',
+                };
+                $row('Last delivery to n8n', 'bad', ($http ? "HTTP $http" : 'No answer') . ' — ' . ($q['status'] === 'failed' ? 'gave up' : 'will retry') . ' (attempt ' . (int)$q['attempts'] . ')');
+                $issues[] = $why;
+            }
+        } else {
+            $row('Last delivery to n8n', 'warn', 'No event has been sent yet (it is sent when a customer writes to a channel in AI mode)');
+        }
+        $row('Events (last 24 h)', ($counts['f'] ?? 0) > 0 ? 'warn' : 'ok', (int)$counts['s24'] . ' delivered, ' . (int)$counts['p'] . ' waiting/retrying, ' . (int)$counts['f'] . ' failed');
+
+        // 5) what n8n sent back
+        $rep = db()->query("SELECT http_status, created_at, response_summary FROM api_logs WHERE direction='in' AND endpoint='api/n8n/reply' ORDER BY id DESC LIMIT 1")->fetch();
+        $repOk = db()->query("SELECT COUNT(*) c, MAX(updated_at) t FROM n8n_replies WHERE status='sent'")->fetch();
+        $replyWorks = false;
+        if ($rep) {
+            $code = (int)$rep['http_status'];
+            if ($code === 401) { $row('Last reply from n8n', 'bad', 'HTTP 401 — wrong or missing X-Awan-Signature'); $issues[] = 'n8n called /api/n8n/reply with a wrong X-Awan-Signature. Make the HTTP node send the same secret as N8N_WEBHOOK_SECRET.'; }
+            elseif ($code === 200) { $replyWorks = true; $row('Last reply from n8n', 'ok', 'Accepted ' . fmt_datetime((string)$rep['created_at']) . ' (' . (int)$repOk['c'] . ' AI replies sent in total)'); }
+            else $row('Last reply from n8n', 'warn', "HTTP $code" . ($rep['response_summary'] ? ': ' . $rep['response_summary'] : '') . ' (n8n was refused, e.g. a human has the chat or the 24-hour window is closed)');
+        } else {
+            $row('Last reply from n8n', 'warn', 'n8n has not sent any reply yet');
+        }
+
+        // verdict
+        $connected = $configured && (($deliveryKnown && $delivered) || $replyWorks) && !($q && in_array($q['status'], ['pending', 'sending', 'failed'], true));
+        if (!$configured) return $done('not_configured', 'bad', 'Not connected — configuration is incomplete');
+        if ($q && in_array($q['status'], ['pending', 'sending', 'failed'], true)) return $done('not_connected', 'bad', 'Not connected — n8n is not accepting events');
+        if ($connected && $aiNames) return $done('active', 'ok', 'Connected and active — n8n answers on: ' . implode(', ', $aiNames));
+        if ($connected) return $done('inactive', 'warn', 'Connected, but inactive — no channel is in AI mode');
+        if (!$aiNames) return $done('inactive', 'warn', 'Configured, but inactive — no channel is in AI mode');
+        return $done('waiting', 'warn', 'Configured and active — waiting for the first customer message to confirm the connection');
+    }
+
     // ------------------------------------------------------------------ IN: reply from n8n
     /**
      * Validate and send one AI reply. The caller (N8nController) has already verified Header Auth.

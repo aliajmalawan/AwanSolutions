@@ -809,6 +809,170 @@ $test(22, 'human agent replies are forwarded to n8n after successful WhatsApp de
         && isset($event['body']['agent']['id']),
         'the agent event includes the message and agent identity under Header Auth');
 });
+// ---------------------------------------------------------------------------------------------------- TEST 23
+$test(23, 'n8n reply endpoint: AI saved as AI, identifiers must match, 409 for human/pause/mode, window, race, resume', 'auto', function () use ($app, $appBase, $tmp, &$CH, &$ids, $C, $convId, $customerWrites, $worker, $n8nControl, $n8nLog, $n8nSecret, $logCount, $sendsSince, $one, $all, $pdo) {
+    $machine = new Client($appBase, 'n8n-machine2', $tmp);
+    $post = fn(array $b, ?string $sig = null, ?string $raw = null) => $machine->req('POST', '/api/n8n/reply', ['raw' => $raw ?? json_encode($b), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . ($sig ?? $n8nSecret)]]);
+    $n8nControl('reset');
+    $phone = '923001110101';
+    $customerWrites($CH[1], $phone, 'Lena', 'Hello, I want to order', 'wamid.N8N.L1');
+    $cv = $convId($CH[1]['id'], $phone); $contact = (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cv]);
+    $body = fn(string $rid, array $o = []) => $o + ['reply_id' => $rid, 'conversation_id' => $cv, 'contact_id' => $contact, 'channel_id' => (int)$CH[1]['id'], 'phone' => '+92 300 1110101', 'text' => 'Sure, what would you like?'];
+    $replies = fn() => (int)$one('SELECT COUNT(*) FROM n8n_replies');
+
+    // -- happy path: saved as an AI message, sent from the conversation's own number
+    $m = $logCount(); $r = $post($body('t23-happy-0001'));
+    t_ok($r['code'] === 200 && ($r['json']['ok'] ?? false) === true && ($r['json']['duplicate'] ?? true) === false, 'a valid n8n reply is accepted');
+    $s = $sendsSince($m);
+    t_ok(count($s) === 1 && $s[0]['type'] === 'text' && $s[0]['pnid'] === $CH[1]['pnid'] && $s[0]['to'] === $phone && $s[0]['token_hint'] === substr($CH[1]['token'], -4), 'sent through the normal sender: right number, right token, right customer');
+    $row = $all('SELECT sender_type,is_auto,sent_by_user_id,status,wamid,direction FROM messages WHERE id=?', [$r['json']['message_id'] ?? 0])[0] ?? [];
+    t_ok(($row['sender_type'] ?? '') === 'ai' && (int)($row['is_auto'] ?? 0) === 1 && $row['sent_by_user_id'] === null && $row['status'] === 'sent' && !empty($row['wamid']), 'saved as an AI message (sender_type=ai, is_auto=1, no agent user, status sent, wamid stored)');
+    t_ok((int)$one('SELECT assigned_agent_id IS NULL AND ai_paused=0 FROM conversations WHERE id=?', [$cv]) === 1, 'an AI reply neither assigns the chat nor pauses the AI');
+    $worker();
+    t_ok((int)$one("SELECT COUNT(*) FROM n8n_outbox WHERE event_type='message.sent_by_agent' AND message_id=?", [$r['json']['message_id']]) === 0 && count(array_filter($n8nLog(), fn($e) => ($e['type'] ?? '') === 'message.sent_by_agent')) === 0, 'an AI reply never produces a message.sent_by_agent event');
+
+    // -- conversation / contact / channel / phone must belong together; bad input
+    $m = $logCount(); $n = $replies();
+    t_ok($post($body('t23-bad-0001', ['contact_id' => $contact + 999]))['code'] === 422, 'wrong contact_id → 422');
+    t_ok($post($body('t23-bad-0002', ['channel_id' => (int)$CH[2]['id']]))['code'] === 422, 'wrong channel_id → 422');
+    t_ok($post($body('t23-bad-0003', ['phone' => '923009999999']))['code'] === 422, 'wrong phone → 422');
+    t_ok($post($body('t23-bad-0004', ['text' => '   ']))['code'] === 422 && $post($body('t23-bad-0005', ['text' => str_repeat('x', 4097)]))['code'] === 422, 'empty or over-long text → 422');
+    t_ok($post($body('bad id!'))['code'] === 422, 'malformed reply_id → 422');
+    t_ok($post($body('t23-bad-0006', ['conversation_id' => 99999999]))['code'] === 404, 'unknown conversation → 404');
+    t_ok($post([], null, 'not json')['code'] === 400, 'a body that is not JSON → 400');
+    t_ok(count($sendsSince($m)) === 0 && $replies() === $n, 'none of these sent a message or consumed a reply_id');
+
+    // -- 409: human assigned / AI paused / channel not in AI mode
+    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => $ids['agent1']]);
+    $x = $post($body('t23-409-0001'));
+    t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'assigned_to_human', 'assigned to a human → 409 assigned_to_human');
+    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => 'none']);
+    $pdo->prepare('UPDATE conversations SET ai_paused=1 WHERE id=?')->execute([$cv]);
+    $x = $post($body('t23-409-0002'));
+    t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'paused', 'AI paused → 409 paused');
+    $pdo->prepare('UPDATE conversations SET ai_paused=0 WHERE id=?')->execute([$cv]);
+    $cvR = $convId($CH[2]['id'], $C['alice']);  // Number 2 stays in "rules" mode
+    $x = $post(['reply_id' => 't23-409-0003', 'conversation_id' => $cvR, 'contact_id' => (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cvR]), 'channel_id' => (int)$CH[2]['id'], 'phone' => $C['alice'], 'text' => 'hello']);
+    t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'automation_mode_not_ai', 'channel in “rules” mode → 409 automation_mode_not_ai');
+    $app->form('/channels/automation', ['id' => $CH[1]['id'], 'mode' => 'off']);
+    t_ok($post($body('t23-409-0004'))['code'] === 409, 'channel switched “off” → 409');
+    $app->form('/channels/automation', ['id' => $CH[1]['id'], 'mode' => 'ai']);
+    t_ok(count($sendsSince($m)) === 0 && $replies() === $n, 'no 409 sent a message or consumed a reply_id');
+    $x = $post($body('t23-409-0002'));
+    t_ok($x['code'] === 200 && ($x['json']['duplicate'] ?? true) === false, 'a reply_id refused earlier can be used again once the conversation is eligible');
+
+    // -- 24-hour window
+    $customerWrites($CH[1], '923001110102', 'Mona', 'written 26 hours ago', 'wamid.N8N.M1', time() - 26 * 3600);
+    $cvM = $convId($CH[1]['id'], '923001110102'); $m = $logCount();
+    $x = $post(['reply_id' => 't23-win-0001', 'conversation_id' => $cvM, 'contact_id' => (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cvM]), 'channel_id' => (int)$CH[1]['id'], 'phone' => '923001110102', 'text' => 'too late']);
+    t_ok($x['code'] === 422 && ($x['json']['window_closed'] ?? false) === true && count($sendsSince($m)) === 0, 'outside the 24-hour window → 422, nothing sent');
+
+    // -- race: 8 simultaneous requests with one reply_id
+    $m = $logCount(); $raw = json_encode($body('t23-race-0001', ['text' => 'burst reply'])); $mh = curl_multi_init(); $hs = [];
+    for ($i = 0; $i < 8; $i++) { $c = curl_init("$appBase/api/n8n/reply"); curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => 1, CURLOPT_POST => 1, CURLOPT_POSTFIELDS => $raw, CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]); curl_multi_add_handle($mh, $c); $hs[] = $c; }
+    do { curl_multi_exec($mh, $run); curl_multi_select($mh, 0.2); } while ($run > 0);
+    $codes = []; foreach ($hs as $c) { $codes[] = (int)curl_getinfo($c, CURLINFO_RESPONSE_CODE); curl_multi_remove_handle($mh, $c); }
+    t_ok(count($sendsSince($m)) === 1 && (int)$one('SELECT COUNT(*) FROM messages WHERE message_body="burst reply"') === 1, '8 simultaneous requests with one reply_id → exactly ONE WhatsApp message');
+    t_ok(count(array_filter($codes, fn($c) => $c === 200)) >= 1 && empty(array_diff($codes, [200, 409])), 'every request got a clean answer (200 or 409 in-progress): ' . implode(',', $codes));
+
+    // -- human takeover: the agent's reply pauses the AI; resume restores it; the AI never creates an agent event
+    $c1 = $ids['c1'];
+    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => $ids['agent1']]);
+    $a = $c1->api('/api/send', ['conversation_id' => $cv, 'text' => 'Agent One here, I will take over.']);
+    t_ok(($a['json']['ok'] ?? false) === true && (int)$one('SELECT ai_paused FROM conversations WHERE id=?', [$cv]) === 1 && $one('SELECT ai_paused_reason FROM conversations WHERE id=?', [$cv]) === 'agent_reply', 'an agent reply pauses the AI (reason agent_reply)');
+    t_ok($one('SELECT sender_type FROM messages WHERE conversation_id=? AND message_body LIKE "Agent One here%"', [$cv]) === 'agent', 'the agent message is stored with sender_type=agent');
+    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => 'none']);
+    $x = $post($body('t23-take-0001'));
+    t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'paused', 'after unassigning, the AI stays paused until someone resumes it');
+    t_ok(($app->api('/api/ai/resume', ['conversation_id' => $cv])['json']['ok'] ?? false) === true && (int)$one('SELECT ai_paused FROM conversations WHERE id=?', [$cv]) === 0, 'resume clears the pause');
+    $x = $post($body('t23-take-0001'));
+    t_ok($x['code'] === 200, 'after resume the AI can answer again (same reply_id, never consumed by the refusal)');
+    $worker();
+    t_ok((int)$one("SELECT COUNT(*) FROM n8n_outbox WHERE event_type='message.sent_by_agent' AND conversation_id=?", [$cv]) === 1, 'exactly one message.sent_by_agent event exists (the human one); the AI replies produced none');
+    t_ok((int)$one("SELECT COUNT(*) FROM messages WHERE conversation_id=? AND sender_type='ai'", [$cv]) === 4 && (int)$one("SELECT COUNT(*) FROM messages WHERE conversation_id=? AND sender_type='agent'", [$cv]) === 1, 'the thread labels 4 AI messages and 1 agent message correctly');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 24
+$test(24, 'n8n outbox: skipped after takeover, permanent 4xx, eight attempts then failed, Meta duplicates queue once', 'auto', function () use ($app, &$CH, &$ids, $C, $convId, $customerWrites, $webhook, $inbound, $worker, $n8nControl, $n8nLog, $one, $all, $pdo) {
+    $n8nControl('reset');
+    $due = fn() => $pdo->exec("UPDATE n8n_outbox SET next_attempt_at = NOW() - INTERVAL 1 SECOND WHERE status='pending'");
+    $status = fn(int $cv) => $all("SELECT status, attempts FROM n8n_outbox WHERE conversation_id=? AND event_type='message.received'", [$cv])[0] ?? [];
+
+    // a queued event is dropped when a human takes over before it is delivered
+    $n8nControl('fail', ['n' => 1, 'code' => 500]);
+    $customerWrites($CH[1], '923001110103', 'Nina', 'queued, then taken over', 'wamid.N8N.N1'); usleep(900000);
+    $cv = $convId($CH[1]['id'], '923001110103');
+    t_ok(($status($cv)['status'] ?? '') === 'pending', 'n8n answering 500 leaves the event pending');
+    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => $ids['agent2']]);
+    $due(); $worker();
+    t_ok(($status($cv)['status'] ?? '') === 'skipped', 'when a human took over meanwhile, the queued event is skipped, never delivered');
+    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => 'none']);
+
+    // a 4xx from n8n is permanent
+    $n8nControl('reset'); $n8nControl('fail', ['n' => 1, 'code' => 400]);
+    $customerWrites($CH[1], '923001110104', 'Omar', 'rejected by n8n', 'wamid.N8N.O1'); usleep(900000);
+    $s = $status($convId($CH[1]['id'], '923001110104'));
+    t_ok(($s['status'] ?? '') === 'failed' && (int)($s['attempts'] ?? 0) === 1, 'a 4xx answer is permanent: marked failed after one attempt');
+
+    // eight attempts, then failed (kept for inspection)
+    $n8nControl('reset'); $n8nControl('fail', ['n' => 50, 'code' => 503]);
+    $customerWrites($CH[1], '923001110105', 'Pia', 'n8n is down', 'wamid.N8N.P1'); usleep(900000);
+    $cvP = $convId($CH[1]['id'], '923001110105');
+    for ($i = 0; $i < 9; $i++) { $due(); $worker(); }
+    $s = $status($cvP);
+    t_ok(($s['status'] ?? '') === 'failed' && (int)($s['attempts'] ?? 0) === 8, 'after 8 failed attempts the event stays “failed” for inspection');
+    $ids8 = array_unique(array_column(array_filter($n8nLog(), fn($e) => ($e['body']['conversation_id'] ?? 0) === $cvP), 'event_id'));
+    t_ok(count($ids8) === 1, 'all 8 attempts carried the same event_id');
+    $n8nControl('reset');
+
+    // Meta delivering the same message several times queues exactly one event
+    $customerWrites($CH[1], '923001110106', 'Quin', 'duplicate delivery', 'wamid.N8N.Q1'); usleep(900000);
+    $cvQ = $convId($CH[1]['id'], '923001110106');
+    $raw = json_encode($inbound($CH[1], '923001110106', 'Quin', ['id' => 'wamid.N8N.Q1', 'type' => 'text', 'text' => ['body' => 'duplicate delivery']]));
+    $webhook($raw); $webhook($raw . ' '); $worker(); usleep(500000);
+    t_ok((int)$one("SELECT COUNT(*) FROM n8n_outbox WHERE conversation_id=? AND event_type='message.received'", [$cvQ]) === 1, 'duplicate deliveries of one WhatsApp message queue exactly one n8n event');
+    // images and rules-mode channels are not forwarded
+    $before = (int)$one('SELECT COUNT(*) FROM n8n_outbox');
+    $customerWrites($CH[2], '923001110107', 'Raza', 'this number is in rules mode', 'wamid.N8N.R1'); usleep(500000);
+    t_ok((int)$one('SELECT COUNT(*) FROM n8n_outbox') === $before, 'a channel in “rules” mode queues nothing');
+});
+
+// ---------------------------------------------------------------------------------------------------- TEST 25
+$test(25, 'Dashboard and System Settings show whether n8n is connected, active, or why not', 'auto', function () use ($app, &$ids, &$CH, $n8nSecret, $pdo, $run, $env, $php) {
+    // the status is computed by a separate PHP process that uses the acceptance database and the env given here
+    $status = function (array $override = []) use ($run, $env, $php) { [$o] = $run([$php, 'tests/n8n_status.php'], array_merge($env, $override)); return json_decode($o, true) ?: ['verdict' => 'error:' . substr($o, 0, 200), 'issues' => [], 'state' => 'bad']; };
+    $has = fn(array $s, string $needle) => count(array_filter($s['issues'], fn($i) => str_contains($i, $needle))) === 1;
+    $dash = $app->get('/')['body']; $sys = $app->get('/system')['body'];
+    $s = $status();
+    t_ok($s['verdict'] === 'active' && str_contains($dash, 'n8n AI:') && str_contains($dash, 'Connected and active'), 'admin Dashboard: “Connected and active” once n8n accepted an event and a channel is in AI mode (verdict: ' . $s['verdict'] . ')');
+    t_ok(str_contains($sys, 'n8n integration') && str_contains($sys, 'Last delivery to n8n') && str_contains($sys, 'Last reply from n8n') && str_contains($sys, 'Channels in AI mode'), 'System Settings lists the integration, last delivery, last reply and AI channels');
+    t_ok(!str_contains($ids['c1']->get('/')['body'], 'n8n AI:'), 'agents do not see the n8n status card');
+    t_ok(!str_contains($dash . $sys, $n8nSecret) && !str_contains($dash . $sys, $env['N8N_WEBHOOK_URL']), 'neither page shows the secret or the full webhook URL');
+
+    // n8n rejecting events (wrong Header Auth) → not connected, with the reason
+    $pdo->exec("INSERT INTO n8n_outbox (event_id,event_type,conversation_id,payload_json,status,attempts,last_http_status,last_error,next_attempt_at) VALUES ('00000000-0000-0000-0000-0000000000a1','message.received',1,'{}','pending',2,401,'n8n answered HTTP 401',NOW() + INTERVAL 1 HOUR)");
+    $s = $status();
+    t_ok($s['verdict'] === 'not_connected' && $s['state'] === 'bad' && $has($s, 'Header Auth'), 'HTTP 401 from n8n → “Not connected” and the fix names the Header Auth secret');
+    t_ok(str_contains($app->get('/')['body'], 'Not connected'), '… and the Dashboard shows it');
+    $pdo->exec("UPDATE n8n_outbox SET last_http_status=404 WHERE event_id='00000000-0000-0000-0000-0000000000a1'");
+    t_ok($has($status(), 'workflow is not active'), 'HTTP 404 → the fix says the URL is wrong or the workflow is not active');
+    $pdo->exec("UPDATE n8n_outbox SET last_http_status=NULL, last_error='Connection error: could not resolve host' WHERE event_id='00000000-0000-0000-0000-0000000000a1'");
+    t_ok($has($status(), 'could not reach n8n'), 'no answer at all → “this server could not reach n8n” with the cause');
+    $pdo->exec("DELETE FROM n8n_outbox WHERE event_id='00000000-0000-0000-0000-0000000000a1'");
+
+    // channel switched away from AI → inactive, with the place to fix it
+    $pdo->exec("UPDATE whatsapp_channels SET automation_mode='rules'");
+    $s = $status();
+    t_ok($s['verdict'] === 'inactive' && $has($s, 'AI (n8n)'), 'no channel in AI mode → “inactive”, and it says where to switch it on');
+    $pdo->prepare("UPDATE whatsapp_channels SET automation_mode='ai' WHERE id=?")->execute([$CH[1]['id']]);
+
+    // configuration missing (evaluated in a separate process; nothing on the running server changes)
+    $s = $status(['N8N_WEBHOOK_SECRET' => 'too-short']);
+    t_ok($s['verdict'] === 'not_configured' && $has($s, '16+ characters'), 'a secret shorter than 16 characters → “not configured”, with the rule');
+    $s = $status(['N8N_WEBHOOK_URL' => 'http://n8n.example.com/webhook/x', 'APP_ENV' => 'production']);
+    t_ok($s['verdict'] === 'not_configured' && $has($s, 'https'), 'a non-https URL is refused with an explanation');
+    t_ok($status()['verdict'] === 'active', 'with everything in place the verdict is “active” again');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

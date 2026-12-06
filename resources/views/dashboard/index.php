@@ -1,6 +1,16 @@
 <?php view('layout/header', compact('title', 'active')); ?>
 <div class="page-pad">
   <h1 class="h4 mb-3">Dashboard</h1>
+  <?php if (!empty($n8n) && !empty($n8n['in_use'])): $cls = ['ok' => 'success', 'warn' => 'warning', 'bad' => 'danger'][$n8n['state']] ?? 'secondary'; ?>
+  <div class="alert alert-<?= $cls ?> d-flex flex-wrap align-items-start gap-2 py-2" role="status">
+    <i class="fa-solid <?= $n8n['state'] === 'ok' ? 'fa-circle-check' : 'fa-triangle-exclamation' ?> mt-1"></i>
+    <div class="flex-grow-1">
+      <strong>n8n AI: <?= e($n8n['headline']) ?></strong>
+      <?php foreach ($n8n['issues'] as $i): ?><div class="small">• <?= e($i) ?></div><?php endforeach; ?>
+    </div>
+    <a class="btn btn-sm btn-outline-secondary" href="<?= url('/system') ?>">Details</a>
+  </div>
+  <?php endif; ?>
   <div class="row g-3 mb-4">
     <?php foreach ([
         ['Open conversations', $stats['open'], 'fa-comments', '/inbox?filter=open'],
