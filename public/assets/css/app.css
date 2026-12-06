@@ -521,3 +521,6 @@ a.stat-link:hover .stat-card { box-shadow:var(--shadow-md); transform:translateY
 .window-closed .wc-text { position:absolute !important; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; flex:none; }
 .window-closed { justify-content:space-between; }
 @media (max-width:575.98px) { .window-closed { flex-wrap:nowrap; } .window-closed .btn { width:auto; } }
+
+/* 24h-window banner removed from the UI (the composer is already disabled and its Template button stays available) */
+#windowBar { display:none !important; }
