@@ -296,6 +296,19 @@ class WhatsAppService
         return $out;
     }
 
+    /**
+     * Submit a new template to Meta for review (POST /{waba}/message_templates). Never retried after a timeout/5xx
+     * (a POST may already have been accepted); Meta rejects duplicates of the same name+language anyway.
+     * @param array $payload name, language, category, components (already validated by Template::buildCreatePayload)
+     * @return array{id:string,status:string,category:?string}
+     */
+    public function createMessageTemplate(array $payload): array
+    {
+        $this->requireWaba();
+        $res = $this->request('POST', "{$this->wabaId}/message_templates", [], $payload);
+        return ['id' => (string)($res['id'] ?? ''), 'status' => strtoupper((string)($res['status'] ?? 'PENDING')), 'category' => isset($res['category']) ? strtoupper((string)$res['category']) : null];
+    }
+
     // =====================================================================================
     //  Internals
     // =====================================================================================

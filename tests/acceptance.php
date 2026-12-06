@@ -1231,6 +1231,56 @@ $test(31, 'Automation Settings: AI auto-reply master switch stops / restores the
     $no = $app->req('POST', '/automation/ai', ['form' => ['enabled' => '0']]);
     t_ok($no['code'] >= 400 && $setting() === '1', 'without a CSRF token the request is refused');
 });
+$test(32, 'Templates: create a template here, it is submitted to Meta (PENDING), validated, permission-checked, then approval is fetched', 'auto', function () use ($app, $appBase, $tmp, &$CH, $mock, $logCount, $mockLog, $one, $makeAgent, $agentPass, $pdo) {
+    $mark = $logCount();
+    $form = ['channel_id' => $CH[1]['id'], 'name' => 'shipping_notice', 'language' => 'en_US', 'category' => 'UTILITY', 'header' => 'Order update',
+        'body' => 'Hi {{1}}, your order {{2}} has shipped.', 'examples' => ['Ali', 'A-1001'], 'footer' => 'Awan Solutions',
+        'btn_type' => ['QUICK_REPLY', 'URL'], 'btn_text' => ['Thanks', 'Track order'], 'btn_value' => ['', 'https://example.com/track']];
+    $creates = fn() => array_values(array_filter($mockLog($mark), fn($e) => ($e['kind'] ?? '') === 'template_create'));
+    $r = $app->form('/templates', $form);
+    $c = $creates();
+    t_ok(count($c) === 1 && ($c[0]['waba'] ?? '') === $CH[1]['waba'], 'the template was submitted to Meta under the chosen number’s WhatsApp Business Account');
+    $p = $c[0]['payload'] ?? [];
+    $types = array_column($p['components'] ?? [], 'type');
+    t_ok(($p['name'] ?? '') === 'shipping_notice' && ($p['category'] ?? '') === 'UTILITY' && $types === ['HEADER', 'BODY', 'FOOTER', 'BUTTONS'], 'payload has name, category, header, body, footer and buttons');
+    t_ok(($p['components'][1]['example']['body_text'][0] ?? null) === ['Ali', 'A-1001'], 'variable examples are sent as body_text samples');
+    t_ok(($p['components'][3]['buttons'][1]['url'] ?? '') === 'https://example.com/track', 'the website button is sent');
+    t_ok((string)$one("SELECT status FROM message_templates WHERE channel_id=? AND template_name='shipping_notice'", [$CH[1]['id']]) === 'PENDING', 'it is stored locally as PENDING (not sendable until approved)');
+    t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='template.create'") >= 1, 'the submission is audit-logged');
+    $page = $app->get('/templates');
+    t_ok(str_contains($page['body'], 'shipping_notice') && str_contains($page['body'], 'Create template'), 'it shows in the list and the page offers “Create template”');
+
+    // rejected input never reaches Meta
+    $before = count($creates());
+    foreach ([
+        ['name' => 'Bad Name!'], ['body' => '{{1}} starts with a variable'], ['body' => 'Hi {{1}} and {{3}}'], ['examples' => ['Ali', '']],
+        ['category' => 'AUTHENTICATION'], ['btn_type' => ['URL'], 'btn_text' => ['Go'], 'btn_value' => ['http://insecure.test']], ['header' => 'Hi {{1}}'],
+    ] as $i => $bad) {
+        $app->form('/templates', $bad + $form + ['name' => 'x' . $i]);
+    }
+    t_ok(count($creates()) === $before, 'invalid names, variables, examples, categories, links and headers are refused before calling Meta');
+    $app->form('/templates', ['name' => 'shipping_notice'] + $form);
+    t_ok(count($creates()) === $before, 'a duplicate name + language for the same number is refused locally');
+
+    // Meta refuses → clear error, nothing stored
+    $app->form('/templates', ['name' => 'meta_rejects_this'] + $form);
+    t_ok((int)$one("SELECT COUNT(*) FROM message_templates WHERE template_name='meta_rejects_this'") === 0, 'when Meta refuses the template nothing is stored locally');
+    $flash = $app->get('/templates?new=1')['body'];
+    t_ok(str_contains($flash, 'WhatsApp did not accept'), 'the user sees why (WhatsApp did not accept the template …)');
+
+    // approval arrives via the normal fetch
+    $app->form('/templates/sync', ['channel_id' => $CH[1]['id']]);
+    t_ok((string)$one("SELECT status FROM message_templates WHERE channel_id=? AND template_name='shipping_notice'", [$CH[1]['id']]) === 'PENDING', 'a fetch keeps it PENDING until Meta approves');
+
+    // permissions
+    $a = $makeAgent('Template Agent', 'agent32@acceptance.test', [$CH[1]['id']]);
+    $ag = new Client($appBase, 'agent32', $tmp);
+    t_ok($ag->login('agent32@acceptance.test', $agentPass), 'an agent can sign in');
+    $m2 = $logCount();
+    $r = $ag->form('/templates', ['name' => 'agent_made'] + $form);
+    t_ok($r['code'] === 403 && count(array_filter($mockLog($m2), fn($e) => ($e['kind'] ?? '') === 'template_create')) === 0, 'an agent without the template permission cannot create templates');
+    t_ok(!str_contains($ag->get('/templates')['body'], 'Create template'), 'and does not see the create button');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

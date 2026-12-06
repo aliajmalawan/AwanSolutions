@@ -5,7 +5,7 @@ use App\Models\Channel;
 use App\Models\Template;
 use App\Services\AuditService;
 
-/** Message templates are created and approved in Meta Business Manager; here we fetch, browse and send the approved ones. */
+/** Message templates: create/submit them to Meta here (or in Business Manager), fetch their approval status, browse and send approved ones. */
 class TemplateController
 {
     public function index(): void
@@ -49,6 +49,34 @@ class TemplateController
             }
         }
         view('templates/index', ['title' => 'Templates', 'active' => 'templates', 'channels' => $channels, 'templates' => $templates, 'f' => $f, 'facets' => $facets]);
+    }
+
+    /** Submit a new template to Meta (for the WABA of the chosen number). Meta reviews it; press "Fetch from Meta" later to see Approved / Rejected. */
+    public function store(): void
+    {
+        $channelId = (int)input('channel_id');
+        $allowed = allowed_channel_ids();
+        if ($allowed !== null && !in_array($channelId, $allowed, true)) abort(403);
+        $ch = Channel::find($channelId);
+        $_SESSION['_tpl_old'] = array_intersect_key($_POST, array_flip(['channel_id', 'name', 'language', 'category', 'header', 'body', 'footer', 'examples', 'btn_type', 'btn_text', 'btn_value']));
+        if (!$ch || ($ch['status'] ?? '') !== 'active' || !(int)($ch['is_active'] ?? 1)) { flash('danger', 'Choose an active WhatsApp number.'); redirect('/templates?new=1'); }
+        if (empty($ch['waba_id'])) { flash('danger', 'This number has no WhatsApp Business Account ID. Add it on the Channels page first.'); redirect('/templates?new=1'); }
+        $wait = 0;
+        if (!rate_limit('tpl-create:' . (auth_user()['id'] ?? 0), 10, 3600, $wait)) { flash('danger', "Too many template submissions. Try again in $wait seconds."); redirect('/templates?new=1'); }
+        try {
+            $built = Template::buildCreatePayload($_POST);
+        } catch (\InvalidArgumentException $e) { flash('danger', $e->getMessage()); redirect('/templates?new=1'); }
+        $exists = db()->prepare("SELECT status FROM message_templates WHERE channel_id=? AND template_name=? AND language=? AND status NOT IN ('DELETED','REJECTED')");
+        $exists->execute([$channelId, $built['payload']['name'], $built['payload']['language']]);
+        if ($exists->fetchColumn()) { flash('danger', 'A template with this name and language already exists for this number.'); redirect('/templates?new=1'); }
+        try {
+            $res = Channel::service($ch)->createMessageTemplate($built['payload']);
+        } catch (\Throwable $e) { flash('danger', 'WhatsApp did not accept the template — ' . $e->getMessage()); redirect('/templates?new=1'); }
+        Template::saveSubmitted($channelId, $built, $res['status'], $res['category']);
+        unset($_SESSION['_tpl_old']);
+        AuditService::log('template.create', 'channel', $channelId, $built['payload']['name'] . ' (' . $built['payload']['language'] . ') → ' . $res['status']);
+        flash('success', 'Template “' . $built['payload']['name'] . '” was sent to WhatsApp for review (status: ' . ucwords(strtolower($res['status'])) . '). Approval usually takes minutes to a day — press “Fetch from Meta” to update the status.');
+        redirect('/templates');
     }
 
     /** Fetch templates from Meta for one number, or for every number the user may manage ("all"). */

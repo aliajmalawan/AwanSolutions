@@ -111,4 +111,5 @@ return [
     // templates
     ['GET',  '/templates',      [TemplateController::class, 'index'], $auth],
     ['POST', '/templates/sync', [TemplateController::class, 'sync'],  $perm('templates.manage')],
+    ['POST', '/templates',      [TemplateController::class, 'store'], $perm('templates.manage')],
 ];

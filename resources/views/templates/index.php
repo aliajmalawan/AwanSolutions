@@ -12,15 +12,16 @@ $js = array_map(fn($t) => ['id' => (int)$t['id'], 'channel_id' => (int)$t['chann
 <div class="page-pad">
   <div class="page-head">
     <div><h1>Message Templates</h1>
-      <div class="sub">Created and approved in Meta Business Manager. Fetch them here to message customers after the 24-hour window. Only <b>Approved</b> templates can be sent.</div></div>
+      <div class="sub">Create a template here and it is submitted to WhatsApp (Meta) for approval. Fetch the result to message customers after the 24-hour window. Only <b>Approved</b> templates can be sent.</div></div>
     <?php if (can('templates.manage')): ?>
+    <div class="d-flex gap-2 flex-wrap align-items-start"><button type="button" class="btn btn-primary text-nowrap" data-tpl-new <?= $channels ? '' : 'disabled' ?>><i class="fa-solid fa-plus"></i> Create template</button>
     <form class="d-flex gap-2 flex-wrap" method="post" action="<?= url('/templates/sync') ?>"><?= csrf_field() ?>
       <select name="channel_id" class="form-select" style="width:200px" required aria-label="Number to sync">
         <?php if (count($channels) > 1): ?><option value="all">All active numbers</option><?php endif; ?>
         <?php foreach ($channels as $c): ?><option value="<?= (int)$c['id'] ?>"><?= e($c['name']) ?></option><?php endforeach; ?>
       </select>
       <button class="btn btn-success text-nowrap" <?= $channels ? '' : 'disabled' ?>><i class="fa-solid fa-rotate"></i> Fetch from Meta</button>
-    </form>
+    </form></div>
     <?php endif; ?>
   </div>
 
@@ -86,7 +87,7 @@ $js = array_map(fn($t) => ['id' => (int)$t['id'], 'channel_id' => (int)$t['chann
 </div></div></div>
 
 <script>
-(() => {
+document.addEventListener('DOMContentLoaded', () => {
   const T = <?= json_encode($js, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
   const $ = id => document.getElementById(id), esc = App.esc;
   const fill = (body, v) => body.replace(/\{\{(\d+)\}\}/g, (m, n) => v[n - 1] ? v[n - 1] : m);
@@ -127,6 +128,97 @@ $js = array_map(fn($t) => ['id' => (int)$t['id'], 'channel_id' => (int)$t['chann
       ok.classList.remove('d-none');
     } catch (e) { err.textContent = e.message; err.classList.remove('d-none'); $('tsGo').disabled = false; }
   });
-})();
+});
 </script>
+<?php if (can('templates.manage')):
+  $old = $_SESSION['_tpl_old'] ?? []; unset($_SESSION['_tpl_old']);
+  $ov = fn($k, $d = '') => (string)($old[$k] ?? $d);
+  $activeCh = array_values(array_filter($channels, fn($c) => $c['status'] === 'active' && !empty($c['waba_id'])));
+?>
+<!-- create template -->
+<div class="modal fade" id="tplNew" tabindex="-1"><div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content">
+  <form method="post" action="<?= url('/templates') ?>" id="tplNewForm" autocomplete="off"><?= csrf_field() ?>
+  <div class="modal-header"><h5 class="modal-title">Create message template</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body"><div class="row g-4">
+    <div class="col-lg-7">
+      <div class="alert alert-info py-2 small">The template is sent to WhatsApp (Meta) for review under the Business Account of the number you choose. It can be used only after Meta marks it <b>Approved</b> — usually minutes to a day. Press “Fetch from Meta” afterwards to update the status.</div>
+      <div class="row g-3">
+        <div class="col-md-6"><label class="form-label">WhatsApp number <span class="text-danger">*</span></label>
+          <select name="channel_id" class="form-select" required>
+            <?php foreach ($activeCh as $c): ?><option value="<?= (int)$c['id'] ?>" <?= $ov('channel_id') == $c['id'] ? 'selected' : '' ?>><?= e($c['name']) ?></option><?php endforeach; ?>
+          </select></div>
+        <div class="col-md-6"><label class="form-label">Template name <span class="text-danger">*</span></label>
+          <input name="name" id="tnName" class="form-control" required maxlength="100" pattern="[a-z][a-z0-9_]*" placeholder="order_shipped" value="<?= e($ov('name')) ?>">
+          <div class="form-text">Lowercase letters, numbers, underscores. Cannot be changed later.</div></div>
+        <div class="col-md-6"><label class="form-label">Category <span class="text-danger">*</span></label>
+          <select name="category" class="form-select" required>
+            <?php foreach (Template::CREATE_CATEGORIES as $k => $l): ?><option value="<?= e($k) ?>" <?= $ov('category', 'UTILITY') === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?>
+          </select></div>
+        <div class="col-md-6"><label class="form-label">Language <span class="text-danger">*</span></label>
+          <select name="language" class="form-select" required>
+            <?php foreach (Template::CREATE_LANGUAGES as $k => $l): ?><option value="<?= e($k) ?>" <?= $ov('language', 'en_US') === $k ? 'selected' : '' ?>><?= e($l) ?> (<?= e($k) ?>)</option><?php endforeach; ?>
+          </select></div>
+        <div class="col-12"><label class="form-label">Header <span class="text-muted small">(optional, plain text, max 60)</span></label>
+          <input name="header" id="tnHeader" class="form-control" maxlength="60" value="<?= e($ov('header')) ?>"></div>
+        <div class="col-12"><label class="form-label">Message text <span class="text-danger">*</span> <span class="text-muted small">— use {{1}}, {{2}} for variables (e.g. customer name, order number)</span></label>
+          <textarea name="body" id="tnBody" class="form-control" rows="5" required maxlength="1024"><?= e($ov('body')) ?></textarea>
+          <div class="d-flex justify-content-between"><div class="form-text">Cannot start or end with a variable.</div><div class="form-text"><span id="tnCount">0</span>/1024</div></div></div>
+        <div class="col-12 d-none" id="tnExWrap"><label class="form-label">Example values <span class="text-danger">*</span> <span class="text-muted small">— sample text Meta reviews, e.g. “Ali”, “A-1001”</span></label><div class="row g-2" id="tnEx"></div></div>
+        <div class="col-12"><label class="form-label">Footer <span class="text-muted small">(optional, max 60)</span></label>
+          <input name="footer" id="tnFooter" class="form-control" maxlength="60" value="<?= e($ov('footer')) ?>"></div>
+        <div class="col-12"><label class="form-label">Buttons <span class="text-muted small">(optional)</span></label>
+          <div id="tnBtns" class="d-flex flex-column gap-2"></div>
+          <button type="button" class="btn btn-sm btn-outline-secondary mt-2" id="tnAddBtn"><i class="fa-solid fa-plus"></i> Add button</button></div>
+      </div>
+    </div>
+    <div class="col-lg-5"><div class="small text-muted mb-1">Preview</div><div class="tpl-bubble" id="tnPrev"></div></div>
+  </div></div>
+  <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+    <button class="btn btn-success" id="tnSubmit"><i class="fa-solid fa-paper-plane"></i> Submit to WhatsApp for approval</button></div>
+  </form>
+</div></div></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const $ = id => document.getElementById(id), esc = App.esc;
+  const OLD = <?= json_encode(['examples' => array_values((array)($old['examples'] ?? [])), 'btn_type' => array_values((array)($old['btn_type'] ?? [])), 'btn_text' => array_values((array)($old['btn_text'] ?? [])), 'btn_value' => array_values((array)($old['btn_value'] ?? []))], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
+  const modal = new bootstrap.Modal($('tplNew'));
+  document.addEventListener('click', e => { if (e.target.closest('[data-tpl-new]')) modal.show(); });
+  const nums = () => [...new Set(($('tnBody').value.match(/\{\{(\d+)\}\}/g) || []).map(s => +s.replace(/\D/g, '')))].sort((a, b) => a - b);
+  const exVals = () => [...document.querySelectorAll('.tn-ex')].map(i => i.value);
+  let exKey = '';
+  const renderEx = () => {
+    const n = nums(), key = n.join(','); if (key === exKey) return; const keep = exVals(); exKey = key;
+    $('tnExWrap').classList.toggle('d-none', !n.length);
+    $('tnEx').innerHTML = n.map((v, i) => `<div class="col-md-6"><div class="input-group input-group-sm"><span class="input-group-text">{{${v}}}</span><input name="examples[]" class="form-control tn-ex" maxlength="100" required value="${esc(keep[i] ?? OLD.examples[i] ?? '')}"></div></div>`).join('');
+  };
+  const btnRow = (t = 'QUICK_REPLY', tx = '', v = '') => {
+    const d = document.createElement('div'); d.className = 'row g-2 align-items-center tn-btn';
+    d.innerHTML = `<div class="col-md-3"><select name="btn_type[]" class="form-select form-select-sm"><option value="QUICK_REPLY">Quick reply</option><option value="URL">Website</option><option value="PHONE_NUMBER">Call</option></select></div>
+      <div class="col-md-4"><input name="btn_text[]" class="form-control form-control-sm" maxlength="25" placeholder="Button text" required></div>
+      <div class="col-md-4"><input name="btn_value[]" class="form-control form-control-sm" placeholder=""></div>
+      <div class="col-md-1 text-end"><button type="button" class="btn btn-sm btn-outline-danger" aria-label="Remove button"><i class="fa-solid fa-xmark"></i></button></div>`;
+    const [s, a, b] = d.querySelectorAll('select,input'); s.value = t; a.value = tx; b.value = v;
+    const sync = () => { b.classList.toggle('d-none', s.value === 'QUICK_REPLY'); b.placeholder = s.value === 'URL' ? 'https://example.com/page' : '+923001234567'; b.required = s.value !== 'QUICK_REPLY'; if (s.value === 'QUICK_REPLY') b.value = ''; };
+    s.onchange = () => { sync(); preview(); }; sync();
+    d.querySelector('button').onclick = () => { d.remove(); preview(); };
+    $('tnBtns').appendChild(d);
+  };
+  const preview = () => {
+    renderEx(); const ex = exVals(), n = nums();
+    $('tnCount').textContent = $('tnBody').value.length;
+    const body = $('tnBody').value.replace(/\{\{(\d+)\}\}/g, (m, k) => ex[n.indexOf(+k)] || m);
+    const btns = [...document.querySelectorAll('.tn-btn')].map(r => ({ t: r.querySelector('select').value, x: r.querySelectorAll('input')[0].value }));
+    $('tnPrev').innerHTML = ($('tnHeader').value ? `<div class="fw-bold">${esc($('tnHeader').value)}</div>` : '') + `<div style="white-space:pre-wrap">${esc(body) || '<span class="text-muted">Your message…</span>'}</div>`
+      + ($('tnFooter').value ? `<div class="small text-muted mt-1">${esc($('tnFooter').value)}</div>` : '')
+      + (btns.length ? '<div class="mt-2 d-flex flex-column gap-1">' + btns.map(b => `<div class="tpl-btn">${b.t === 'URL' ? '↗ ' : b.t === 'PHONE_NUMBER' ? '☎ ' : ''}${esc(b.x || 'Button')}</div>`).join('') + '</div>' : '');
+  };
+  $('tnAddBtn').onclick = () => { if (document.querySelectorAll('.tn-btn').length < 10) { btnRow(); preview(); } };
+  $('tplNewForm').addEventListener('input', preview);
+  OLD.btn_type.forEach((t, i) => btnRow(t, OLD.btn_text[i] || '', OLD.btn_value[i] || ''));
+  preview();
+  $('tplNewForm').addEventListener('submit', () => { $('tnSubmit').disabled = true; });
+  <?php if (input('new')): ?>modal.show();<?php endif; ?>
+});
+</script>
+<?php endif; ?>
 <?php view('layout/footer'); ?>

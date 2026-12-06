@@ -138,6 +138,13 @@ if (in_array($first, $knownWabas, true)) {
         logline($stateDir, $entry + ['kind' => 'subscribed_apps', 'waba' => $waba]);
         reply(200, ['data' => !empty($S['subscribed'][$waba]) ? [['whatsapp_business_api_data' => ['id' => 'APP1', 'name' => 'Acceptance app']]] : []]);
     }
+    if ($method === 'POST' && $second === 'message_templates') {
+        logline($stateDir, $entry + ['kind' => 'template_create', 'waba' => $waba, 'payload' => $json]);
+        foreach ($S['templates'][$waba] ?? [] as $t) if ($t['name'] === ($json['name'] ?? '') && $t['language'] === ($json['language'] ?? '')) meta_error(400, 100, 'Invalid parameter', ['error_subcode' => 2388024, 'error_user_msg' => 'Content in this language already exists', 'error_data' => ['details' => 'Content in this language already exists']]);
+        if (($json['name'] ?? '') === 'meta_rejects_this') meta_error(400, 100, 'Invalid parameter', ['error_subcode' => 2388043, 'error_user_title' => 'Bad', 'error_data' => ['details' => 'Mock: Meta refused this template']]);
+        state_update($stateDir, function (&$s) use ($waba, $json) { $s['templates'][$waba][] = ['name' => $json['name'], 'language' => $json['language'], 'status' => 'PENDING', 'category' => $json['category'], 'components' => $json['components']]; });
+        reply(200, ['id' => 'TPL' . mt_rand(100000, 999999), 'status' => 'PENDING', 'category' => $json['category']]);
+    }
     if ($method === 'GET' && $second === 'message_templates') { logline($stateDir, $entry + ['kind' => 'templates', 'waba' => $waba]); reply(200, ['data' => $S['templates'][$waba] ?? []]); }
 }
 
