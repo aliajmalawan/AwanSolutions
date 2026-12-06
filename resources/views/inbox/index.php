@@ -54,7 +54,7 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
     <div class="chat-empty" id="chatEmpty"><i class="fa-brands fa-whatsapp display-3"></i><div class="mt-2 fw-semibold text-body">Select a conversation</div><div class="small">Pick a chat on the left to start replying.</div></div>
     <div class="d-none flex-column h-100" id="chatPane" style="display:none">
       <div class="chat-head">
-        <button class="btn btn-sm btn-light d-md-none" id="backBtn"><i class="fa-solid fa-arrow-left"></i></button>
+        <button class="btn btn-sm btn-light d-lg-none" id="backBtn" aria-label="Back to conversations"><i class="fa-solid fa-arrow-left"></i></button>
         <div class="avatar" id="hAvatar"></div>
         <div class="flex-grow-1 min-w-0">
           <div class="fw-semibold text-truncate" id="hName"></div>

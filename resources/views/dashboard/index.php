@@ -1,19 +1,24 @@
 <?php view('layout/header', compact('title', 'active')); ?>
 <div class="page-pad">
-  <h1 class="h4 mb-3">Dashboard</h1>
+  <div class="page-head">
+    <div><h1>Dashboard</h1><div class="sub">Welcome back, <?= e(explode(' ', trim((string)(auth_user()['name'] ?? '')))[0]) ?> — here is what is happening in your inbox.</div></div>
+    <a class="btn btn-success" href="<?= url('/inbox') ?>"><i class="fa-solid fa-comments me-2"></i>Open inbox</a>
+  </div>
   <div class="row g-3 mb-4">
     <?php foreach ([
-        ['Open conversations', $stats['open'], 'fa-comments', '/inbox?filter=open'],
-        ['Unassigned', $stats['unassigned'], 'fa-user-minus', '/inbox?filter=unassigned'],
-        ['Unread messages', $stats['unread'], 'fa-envelope', '/inbox?filter=unread'],
-        ['Received today', $stats['in_today'], 'fa-inbox', null],
-        ['Sent today', $stats['out_today'], 'fa-arrow-up-from-bracket', null],
-        ['Failed (24h)', $stats['failed'], 'fa-triangle-exclamation', null],
-    ] as [$label, $val, $icon, $href]): ?>
-      <div class="col-6 col-lg-4 col-xl-2"><div class="card stat-card h-100"><div class="card-body">
-        <div class="text-muted small"><i class="fa-solid <?= $icon ?>"></i> <?= e($label) ?></div>
-        <div class="display-6"><?= $href ? '<a class="text-decoration-none text-reset" href="' . url($href) . '">' . (int)$val . '</a>' : (int)$val ?></div>
-      </div></div></div>
+        ['Open conversations', $stats['open'], 'fa-comments', '/inbox?filter=open', 'navy'],
+        ['Unassigned', $stats['unassigned'], 'fa-user-minus', '/inbox?filter=unassigned', 'gold'],
+        ['Unread messages', $stats['unread'], 'fa-envelope', '/inbox?filter=unread', 'gold'],
+        ['Received today', $stats['in_today'], 'fa-inbox', null, 'green'],
+        ['Sent today', $stats['out_today'], 'fa-arrow-up-from-bracket', null, 'navy'],
+        ['Failed (24h)', $stats['failed'], 'fa-triangle-exclamation', null, 'red'],
+    ] as [$label, $val, $icon, $href, $tone]): ?>
+      <div class="col-6 col-md-4 col-xl-2"><?= $href ? '<a class="stat-link" href="' . url($href) . '">' : '<div class="stat-link">' ?>
+        <div class="card stat-card tone-<?= $tone ?> h-100"><div class="card-body">
+          <span class="stat-ic"><i class="fa-solid <?= $icon ?>"></i></span>
+          <div class="stat-num"><?= (int)$val ?></div>
+          <div class="stat-label"><?= e($label) ?></div>
+        </div></div><?= $href ? '</a>' : '</div>' ?></div>
     <?php endforeach; ?>
   </div>
   <div class="row g-3">

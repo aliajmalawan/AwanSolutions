@@ -52,6 +52,7 @@ $initials = strtoupper(implode('', array_map(fn($w) => mb_substr($w, 0, 1), arra
 <link href="<?= asset('css/app.css') ?>" rel="stylesheet">
 </head>
 <body class="app-body">
+<a class="skip-link" href="#main">Skip to content</a>
 <div id="topLoader"></div>
 <div id="toastBox" aria-live="polite"></div>
 
@@ -63,7 +64,7 @@ $initials = strtoupper(implode('', array_map(fn($w) => mb_substr($w, 0, 1), arra
         if (!$visible) continue; ?>
       <div class="side-label"><?= e($label) ?></div>
       <?php foreach ($visible as [$key, $href, $icon, $text]): ?>
-        <a class="nav-link <?= ($active ?? '') === $key ? 'active' : '' ?>" href="<?= url($href) ?>">
+        <a class="nav-link <?= ($active ?? '') === $key ? 'active' : '' ?>" href="<?= url($href) ?>"<?= ($active ?? '') === $key ? ' aria-current="page"' : '' ?>>
           <i class="fa-solid <?= $icon ?>"></i><span><?= e($text) ?></span>
           <?php if ($key === 'inbox'): ?><span class="badge rounded-pill ms-auto d-none" id="nav-unread" style="background:var(--gold);color:var(--navy)">0</span><?php endif; ?>
         </a>
@@ -136,4 +137,4 @@ $initials = strtoupper(implode('', array_map(fn($w) => mb_substr($w, 0, 1), arra
     </div>
   </header>
   <script>window.__flash = <?= json_encode(flashes(), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;</script>
-<main class="app-main <?= !empty($fullHeight) ? 'app-main-full' : '' ?>">
+<main id="main" class="app-main <?= !empty($fullHeight) ? 'app-main-full' : '' ?>">
