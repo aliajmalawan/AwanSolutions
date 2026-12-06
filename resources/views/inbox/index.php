@@ -65,6 +65,7 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
         <select id="statusSel" class="form-select form-select-sm" style="width:110px" title="Status">
           <option value="open">Open</option><option value="pending">Pending</option><option value="closed">Resolved</option>
         </select>
+        <button class="btn btn-sm btn-outline-primary d-none" id="aiBtn"><i class="fa-solid fa-robot"></i> <span id="aiTxt"></span></button>
         <button class="btn btn-sm btn-outline-secondary" id="transferBtn" title="Transfer to another agent"><i class="fa-solid fa-right-left"></i> <span class="d-none d-xxl-inline">Transfer</span></button>
         <button class="btn btn-sm btn-outline-warning" id="followBtn" title="Mark for follow-up"><i class="fa-solid fa-flag"></i> <span class="d-none d-xxl-inline" id="followTxt">Follow-up</span></button>
         <button class="btn btn-sm btn-success" id="resolveBtn" title="Mark resolved"><i class="fa-solid fa-circle-check"></i> <span class="d-none d-xxl-inline">Resolve</span></button>

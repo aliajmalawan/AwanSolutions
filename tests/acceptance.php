@@ -843,11 +843,7 @@ $test(23, 'n8n reply endpoint: AI saved as AI, identifiers must match, 409 for h
     t_ok($post([], null, 'not json')['code'] === 400, 'a body that is not JSON → 400');
     t_ok(count($sendsSince($m)) === 0 && $replies() === $n, 'none of these sent a message or consumed a reply_id');
 
-    // -- 409: human assigned / AI paused / channel not in AI mode
-    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => $ids['agent1']]);
-    $x = $post($body('t23-409-0001'));
-    t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'assigned_to_human', 'assigned to a human → 409 assigned_to_human');
-    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => 'none']);
+    // -- 409: AI paused / channel not in AI mode (assignment alone is NOT a reason any more: see test 30)
     $pdo->prepare('UPDATE conversations SET ai_paused=1 WHERE id=?')->execute([$cv]);
     $x = $post($body('t23-409-0002'));
     t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'paused', 'AI paused → 409 paused');
@@ -904,10 +900,10 @@ $test(24, 'n8n outbox: skipped after takeover, permanent 4xx, eight attempts the
     $customerWrites($CH[1], '923001110103', 'Nina', 'queued, then taken over', 'wamid.N8N.N1'); usleep(900000);
     $cv = $convId($CH[1]['id'], '923001110103');
     t_ok(($status($cv)['status'] ?? '') === 'pending', 'n8n answering 500 leaves the event pending');
-    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => $ids['agent2']]);
+    $app->api('/api/ai/pause', ['conversation_id' => $cv]);   // explicit "Take over" (assigning an agent no longer pauses the AI)
     $due(); $worker();
-    t_ok(($status($cv)['status'] ?? '') === 'skipped', 'when a human took over meanwhile, the queued event is skipped, never delivered');
-    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => 'none']);
+    t_ok(($status($cv)['status'] ?? '') === 'skipped', 'when a human explicitly took over meanwhile, the queued event is skipped, never delivered');
+    $app->api('/api/ai/resume', ['conversation_id' => $cv]);
 
     // a 4xx from n8n is permanent
     $n8nControl('reset'); $n8nControl('fail', ['n' => 1, 'code' => 400]);
@@ -1119,6 +1115,68 @@ $test(29, 'Inbound media: voice note, audio, image, PDF, Word, video; duplicates
     t_ok($nr['code'] >= 400, 'a retry without a CSRF token is refused');
     t_ok($app->api('/api/media-retry', ['id' => 99999999])['code'] === 404 && $app->get('/media?id=99999999')['code'] === 404, 'an unknown media id is a 404 for both routes');
     t_ok(!is_dir($root . '/public/storage') && !str_contains(json_encode($msgs($app, $cv)), 'storage/media'), 'storage paths never appear in thread JSON and storage is outside public/');
+});
+// ---------------------------------------------------------------------------------------------------- TEST 30
+$test(30, 'AI keeps replying after assignment; only an explicit takeover (or an agent’s own reply) pauses it; release resumes; no duplicates', 'auto', function () use ($app, $appBase, $tmp, &$CH, &$ids, $C, $convId, $customerWrites, $worker, $n8nControl, $n8nLog, $n8nSecret, $logCount, $sendsSince, $one, $all, $pdo) {
+    $machine = new Client($appBase, 'n8n-machine30', $tmp);
+    $post = fn(array $b) => $machine->req('POST', '/api/n8n/reply', ['raw' => json_encode($b), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    $n8nControl('reset');
+    $app->form('/channels/automation', ['id' => $CH[1]['id'], 'mode' => 'ai']);
+    $phone = '923001110301';
+    $events = fn(int $cv) => count(array_filter($n8nLog(), fn($e) => ($e['body']['event_type'] ?? '') === 'message.received' && (int)($e['body']['conversation_id'] ?? 0) === $cv));
+    $aiMsgs = fn(int $cv) => (int)$one("SELECT COUNT(*) FROM messages WHERE conversation_id=? AND sender_type='ai'", [$cv]);
+    $paused = fn(int $cv) => (int)$one('SELECT ai_paused FROM conversations WHERE id=?', [$cv]);
+    $agentOf = fn(int $cv) => (int)$one('SELECT assigned_agent_id FROM conversations WHERE id=?', [$cv]);
+    $aiState = fn(int $cv) => ($app->json('/api/messages?conversation_id=' . $cv)['conversation']['ai'] ?? 'none');
+
+    // 1) unassigned: the event reaches n8n and the AI reply is accepted
+    $customerWrites($CH[1], $phone, 'Zara', 'Hi, I need a quote', 'wamid.T30.1');
+    $cv = $convId($CH[1]['id'], $phone); $contact = (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cv]);
+    $body = fn(string $rid, string $text) => ['reply_id' => $rid, 'conversation_id' => $cv, 'contact_id' => $contact, 'channel_id' => (int)$CH[1]['id'], 'phone' => $phone, 'text' => $text];
+    t_ok($agentOf($cv) === 0 && $events($cv) === 1, 'unassigned conversation: message.received was delivered to n8n');
+    $m = $logCount(); $x = $post($body('t30-un-0001', 'Sure, here is a quote'));
+    t_ok($x['code'] === 200 && count($sendsSince($m)) === 1 && $aiMsgs($cv) === 1, 'unassigned conversation: the AI reply is accepted and sent once');
+
+    // 2) assign it to an agent: routing only. Customer messages still reach n8n and the AI still answers.
+    $app->api('/api/assign', ['conversation_id' => $cv, 'agent_id' => $ids['agent1']]);
+    t_ok($agentOf($cv) === $ids['agent1'] && $paused($cv) === 0, 'assigning an agent does not pause the AI');
+    $customerWrites($CH[1], $phone, 'Zara', 'Do you deliver to Lahore?', 'wamid.T30.2');
+    t_ok($events($cv) === 2, 'assigned conversation: the customer’s new message is still delivered to n8n');
+    $m = $logCount(); $x = $post($body('t30-as-0001', 'Yes, we deliver to Lahore'));
+    t_ok($x['code'] === 200 && ($x['json']['duplicate'] ?? true) === false && count($sendsSince($m)) === 1 && $aiMsgs($cv) === 2, 'assigned conversation: the AI reply is accepted and sent');
+    t_ok($agentOf($cv) === $ids['agent1'] && $paused($cv) === 0, 'the AI reply keeps the assignment and does not pause anything');
+
+    // 3) no duplicates: same reply_id again, same webhook again
+    $m = $logCount(); $x = $post($body('t30-as-0001', 'Yes, we deliver to Lahore'));
+    t_ok($x['code'] === 200 && ($x['json']['duplicate'] ?? false) === true && count($sendsSince($m)) === 0 && $aiMsgs($cv) === 2, 'the same reply_id again is a duplicate: nothing is sent');
+    $customerWrites($CH[1], $phone, 'Zara', 'Do you deliver to Lahore?', 'wamid.T30.2');
+    t_ok($events($cv) === 2 && (int)$one("SELECT COUNT(*) FROM messages WHERE conversation_id=? AND wamid='wamid.T30.2'", [$cv]) === 1, 'a repeated Meta webhook creates no second message and no second n8n event');
+
+    // 4) explicit takeover ("Take over") pauses the AI even though assignment did not
+    t_ok(($aiState($cv)['paused'] ?? null) === false, 'the inbox shows the AI as active (Take over available)');
+    t_ok(($app->api('/api/ai/pause', ['conversation_id' => $cv])['json']['ok'] ?? false) === true && $paused($cv) === 1 && $one('SELECT ai_paused_reason FROM conversations WHERE id=?', [$cv]) === 'agent_takeover', 'Take over pauses the AI (reason agent_takeover)');
+    t_ok(($aiState($cv)['paused'] ?? null) === true, 'the inbox shows the AI as paused (Resume AI available)');
+    $customerWrites($CH[1], $phone, 'Zara', 'Hello? Anyone there?', 'wamid.T30.3');
+    $m = $logCount(); $x = $post($body('t30-tk-0001', 'I should not be sent'));
+    t_ok($events($cv) === 2 && $x['code'] === 409 && ($x['json']['reason'] ?? '') === 'paused' && count($sendsSince($m)) === 0 && $aiMsgs($cv) === 2, 'after Take over: no event goes to n8n and an AI reply is refused (409 paused), nothing sent');
+
+    // 5) release: Resume AI brings the AI back, assignment untouched
+    t_ok(($app->api('/api/ai/resume', ['conversation_id' => $cv])['json']['ok'] ?? false) === true && $paused($cv) === 0 && $agentOf($cv) === $ids['agent1'], 'Resume AI clears the pause and keeps the assignment');
+    $customerWrites($CH[1], $phone, 'Zara', 'Please send the price list', 'wamid.T30.4');
+    $m = $logCount(); $x = $post($body('t30-rs-0001', 'Here is our price list'));
+    t_ok($events($cv) === 3 && $x['code'] === 200 && count($sendsSince($m)) === 1 && $aiMsgs($cv) === 3, 'after release: events flow to n8n again and the AI reply is sent');
+
+    // 6) an agent's own manual reply is still an explicit suppression (existing behaviour)
+    $a = $ids['c1']->api('/api/send', ['conversation_id' => $cv, 'text' => 'Agent One here.']);
+    t_ok(($a['json']['ok'] ?? false) === true && $paused($cv) === 1 && $one('SELECT ai_paused_reason FROM conversations WHERE id=?', [$cv]) === 'agent_reply', 'a manual agent reply still pauses the AI');
+    $app->api('/api/ai/resume', ['conversation_id' => $cv]);
+
+    // 7) end state: every AI reply is unique, one stored message per reply_id, no duplicate texts
+    t_ok((int)$one('SELECT COUNT(DISTINCT reply_id) FROM n8n_replies WHERE conversation_id=? AND status="sent"', [$cv]) === 3 && (int)$one('SELECT COUNT(*) FROM n8n_replies WHERE conversation_id=? AND status="sent"', [$cv]) === 3, 'exactly one sent reply per reply_id (3 in total)');
+    t_ok((int)$one("SELECT COUNT(*) FROM (SELECT message_body FROM messages WHERE conversation_id=? AND sender_type='ai' GROUP BY message_body HAVING COUNT(*)>1) d", [$cv]) === 0, 'no AI message was stored twice');
+    // 8) a channel that is not in AI mode never shows the control
+    $cvR = $convId($CH[2]['id'], $C['alice']);
+    $rc = $app->json('/api/messages?conversation_id=' . $cvR)['conversation'] ?? []; t_ok(array_key_exists('ai', $rc) && $rc['ai'] === null, 'a channel in Rules mode shows no AI control');
 });
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];

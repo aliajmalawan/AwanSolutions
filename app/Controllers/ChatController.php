@@ -88,7 +88,7 @@ class ChatController
         // Status changes on old messages (sent→delivered→read) too: client asks for a refresh of recent ids.
         json_out([
             'ok' => true,
-            'conversation' => Conversation::present(Conversation::find($conv['id'])),
+            'conversation' => Conversation::present(Conversation::find($conv['id'])) + ['ai' => \App\Services\N8nService::aiState((int)$conv['id'])],
             'messages' => $items,
             'has_more' => $more,
         ]);
@@ -358,7 +358,17 @@ class ChatController
         \App\Services\RealtimePublisher::publish('inbox', ['event' => 'conversation.cleared', 'conversation_id' => (int)$conv['id'], 'channel_id' => (int)$conv['channel_id']]);
         json_out(['ok' => true, 'removed' => $result['count'], 'warning' => $cleanupFailed ? 'Chat cleared, but some stored media files could not be removed.' : null]);
     }
-    /** Hand the conversation back to the AI after a human takeover (clears the pause; the AI still stays out while a human is assigned). */
+    /** Explicit human takeover ("Take over"): the AI stops answering this conversation until someone resumes it. Assignment alone never does this. */
+    public function pauseAi(): void
+    {
+        $conv = $this->conv();
+        \App\Services\N8nService::pauseAi((int)$conv['id'], 'agent_takeover');
+        $this->systemNote((int)$conv['id'], 'took over from the AI assistant');
+        AuditService::log('conversation.ai_pause', 'conversation', (int)$conv['id']);
+        json_out(['ok' => true]);
+    }
+
+    /** Release: hand the conversation back to the AI after a takeover (clears the pause; assignment does not matter). */
     public function resumeAi(): void
     {
         $conv = $this->conv();

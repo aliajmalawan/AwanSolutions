@@ -21,7 +21,7 @@ event JSON or application logs. Do not copy a production secret into `.env.examp
 ## Event contract
 
 The `message.received` event is queued for non-empty inbound text messages when the channel is in AI mode, active,
-not paused, and not assigned to a human. Human agent messages may be forwarded as `message.sent_by_agent`.
+not paused (assigning an agent is routing only and does not pause the AI; an explicit **Take over**, or an agent's own reply, does). Human agent messages may be forwarded as `message.sent_by_agent`.
 
 Common fields:
 
@@ -68,7 +68,7 @@ credential above:
 Keep the same `reply_id` when retrying the same request. Successful duplicates return the original result without
 sending again; reusing the ID with different data is rejected. A failed send is not repeated with the same ID because
 its outcome may be ambiguous; investigate before submitting a genuinely new reply ID. Replies are subject to the
-WhatsApp 24-hour window and are refused while a human is assigned or AI is paused.
+WhatsApp 24-hour window and are refused while the AI is paused (Take over / agent reply) or the channel is not in AI mode. Assignment alone never blocks them (`assigned_to_human` is no longer returned). **Resume AI** releases a takeover.
 
 ## Local test and deployment
 

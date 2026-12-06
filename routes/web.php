@@ -84,6 +84,7 @@ return [
     ['GET',  '/api/statuses',      [ChatController::class, 'statuses'],      $auth],
     ['POST', '/api/conversations/delete', [ChatController::class, 'deleteConversation'], $auth],
     ['POST', '/api/conversations/clear', [ChatController::class, 'clearMessages'], $auth],
+    ['POST', '/api/ai/pause',  [ChatController::class, 'pauseAi'],  $perm('conversations.reply')],
     ['POST', '/api/ai/resume', [ChatController::class, 'resumeAi'], $perm('conversations.reply')],
     ['POST', '/api/n8n/reply', [N8nController::class, 'reply']],   // machine endpoint: Header Auth, no session/CSRF (see index.php)
     ['GET',  '/api/templates',     [ChatController::class, 'templates'],     $perm('conversations.reply')],

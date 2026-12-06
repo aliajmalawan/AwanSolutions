@@ -129,6 +129,14 @@
     $('resolveBtn').classList.toggle('d-none', closed || !CAP.resolve); $('reopenBtn').classList.toggle('d-none', !closed || !CAP.resolve);
     if ($('assignSel').options.length) $('assignSel').value = c.agent_id ?? '';
     if ($('teamSel').options.length) $('teamSel').value = c.team_id ?? '';
+    // AI control: only on channels that run in AI mode. Assigning an agent does NOT pause the AI; "Take over" does, "Resume AI" releases it.
+    const ai = c.ai, aib = $('aiBtn');
+    aib.classList.toggle('d-none', !ai || !CAP.reply);
+    if (ai) {
+      aib.classList.toggle('btn-warning', ai.paused); aib.classList.toggle('btn-outline-primary', !ai.paused);
+      $('aiTxt').textContent = ai.paused ? 'Resume AI' : 'Take over';
+      aib.title = ai.paused ? 'The AI is paused for this chat (a human took over). Click to let the AI answer again.' : 'The AI is answering this chat. Click to take over and pause the AI.';
+    }
     $('windowBar').classList.toggle('d-none', c.window_open || !CAP.reply);
     $('windowSince').textContent = !c.window_open && c.window_expires
       ? 'The customer last wrote on ' + new Date(new Date(c.window_expires).getTime() - 864e5).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '. ' : '';
@@ -396,6 +404,15 @@
   });
   document.addEventListener('click', e => { if (!e.target.closest('#emojiPop')) $('emojiPop').classList.add('d-none'); });
   $('backBtn').addEventListener('click', () => root.classList.remove('chat-open'));
+  $('aiBtn').addEventListener('click', async () => {
+    if (!st.conv || !st.conv.ai) return;
+    const pause = !st.conv.ai.paused;
+    try {
+      await api(pause ? '/api/ai/pause' : '/api/ai/resume', { method: 'POST', json: { conversation_id: st.conv.id } });
+      st.conv.ai.paused = pause; setConv(st.conv);
+      toast(pause ? 'You took over — the AI will not reply in this chat.' : 'The AI will answer this chat again.');
+    } catch (e) { toast(e.message); }
+  });
 
   // ---------- templates ----------
   const tplModal = new bootstrap.Modal($('tplModal'));

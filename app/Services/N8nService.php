@@ -158,14 +158,30 @@ class N8nService
                                    cv.ai_paused, cv.assigned_agent_id, ch.automation_mode, ch.is_active, ct.wa_id, ct.name AS contact_name
                             FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN whatsapp_channels ch ON ch.id=m.channel_id JOIN contacts ct ON ct.id=m.contact_id WHERE m.id=?';
 
-    /** Is this conversation allowed to receive an AI answer right now? (single definition, used when queuing, delivering and replying) */
+    /**
+     * Is this conversation allowed to receive an AI answer right now? (single definition, used when queuing, delivering and replying)
+     * Being ASSIGNED to an agent is routing, not takeover: it never blocks the AI. The AI stays out only while the channel is not in AI
+     * mode, the channel is inactive, or the conversation is explicitly paused (agent took over / replied by hand, see pauseAi()).
+     */
     public static function aiAllowed(array $row): ?string
     {
         if (($row['automation_mode'] ?? 'rules') !== 'ai') return 'automation_mode_not_ai';
         if ((int)($row['is_active'] ?? 1) !== 1) return 'channel_inactive';
         if ((int)($row['ai_paused'] ?? 0) === 1) return 'paused';
-        if (!empty($row['assigned_agent_id'])) return 'assigned_to_human';
         return null;
+    }
+
+    /** AI state of one conversation for the inbox header (null unless the channel runs in AI mode and n8n is configured). */
+    public static function aiState(int $convId): ?array
+    {
+        if (!self::configured()) return null;
+        try {
+            $st = db()->prepare('SELECT cv.ai_paused, cv.ai_paused_reason, ch.automation_mode FROM conversations cv JOIN whatsapp_channels ch ON ch.id=cv.channel_id WHERE cv.id=?');
+            $st->execute([$convId]);
+            $r = $st->fetch();
+        } catch (\Throwable $e) { return null; } // migration 012 not applied yet
+        if (!$r || $r['automation_mode'] !== 'ai') return null;
+        return ['paused' => (int)$r['ai_paused'] === 1, 'reason' => $r['ai_paused_reason']];
     }
 
     /** Called inside the inbound-message transaction: queue message.received for an eligible customer text message. */
@@ -438,9 +454,9 @@ class N8nService
         $pdo = db();
         try {
             $mid = (int)db_transaction(function () use ($pdo, $replyId, $requestHash, $conv, $text, $prior) {
-                $lock = $pdo->prepare('SELECT ai_paused, assigned_agent_id FROM conversations WHERE id=? FOR UPDATE'); $lock->execute([$conv['id']]);
+                $lock = $pdo->prepare('SELECT ai_paused FROM conversations WHERE id=? FOR UPDATE'); $lock->execute([$conv['id']]);
                 $fresh = $lock->fetch();
-                if ((int)$fresh['ai_paused'] === 1 || !empty($fresh['assigned_agent_id'])) throw new \DomainException((int)$fresh['ai_paused'] === 1 ? 'paused' : 'assigned_to_human');
+                if ((int)$fresh['ai_paused'] === 1) throw new \DomainException('paused');
                 if ($prior) {
                     $u = $pdo->prepare("UPDATE n8n_replies SET status='reserved', error=NULL, attempts=attempts+1 WHERE reply_id=? AND status='rejected'");
                     $u->execute([$replyId]);
