@@ -79,6 +79,53 @@ class ChannelController
         redirect('/channels');
     }
 
+    /** JSON: what the n8n workflows use (Phone Number IDs, credentials). Read-only. */
+    public function n8nInspect(): void
+    {
+        if ($why = \App\Services\N8nApiService::problem()) json_out(['ok' => false, 'configured' => false, 'error' => $why]);
+        try { $wfs = \App\Services\N8nApiService::inspect(); }
+        catch (\Throwable $e) { json_out(['ok' => false, 'configured' => true, 'error' => redact_secrets($e->getMessage())], 502); }
+        $chs = array_map(fn($c) => ['id' => (int)$c['id'], 'name' => (string)$c['name'], 'phone_number_id' => (string)$c['phone_number_id']], Channel::all(allowed_channel_ids()));
+        json_out(['ok' => true, 'configured' => true, 'workflows' => $wfs, 'channels' => $chs]);
+    }
+
+    /** Push one channel's Phone Number ID (and optionally its access token) into the selected n8n workflows. */
+    public function n8nSync(): void
+    {
+        $ch = $this->mine((int)input('channel_id'));
+        $from = preg_replace('/\D/', '', (string)input('from'));
+        $to = preg_replace('/\D/', '', (string)$ch['phone_number_id']);
+        $ids = array_values(array_filter(array_map('strval', (array)($_POST['workflow_ids'] ?? []))));
+        $pushToken = (string)input('push_token') === '1';
+        if ($why = \App\Services\N8nApiService::problem()) { flash('danger', $why); redirect('/channels'); }
+        if (strlen($from) < 5 || $to === '') { flash('danger', 'Choose which Phone Number ID n8n currently uses.'); redirect('/channels'); }
+        if (!$ids) { flash('warning', 'Select at least one workflow.'); redirect('/channels'); }
+
+        $token = $pushToken ? (string)\App\Services\EncryptionService::decrypt($ch['access_token']) : '';
+        $done = []; $creds = []; $bad = 0;
+        foreach ($ids as $wid) {
+            try {
+                if ($from === $to) { // IDs already equal: only the credentials of that workflow may need a fresh token
+                    foreach (\App\Services\N8nApiService::inspect() as $w) if ($w['id'] === $wid) foreach ($w['credentials'] as $c) $creds[$c['id']] = $c['name'];
+                    $done[] = "workflow $wid: Phone Number ID already matches";
+                    continue;
+                }
+                $r = \App\Services\N8nApiService::replacePhoneNumberId($wid, $from, $to);
+                $done[] = "workflow $wid: {$r['nodes']} node(s) updated (backup {$r['backup']})";
+                foreach ($r['credentials'] as $cid => $cn) $creds[$cid] = $cn;
+            } catch (\Throwable $e) { $bad++; flash('danger', "Workflow $wid not changed: " . redact_secrets($e->getMessage())); }
+        }
+        if ($pushToken) {
+            foreach ($creds as $cid => $cn) {
+                try { \App\Services\N8nApiService::pushToken((string)$cid, $token); $done[] = 'credential “' . ($cn ?: $cid) . '”: token updated'; }
+                catch (\Throwable $e) { $bad++; flash('danger', 'Credential ' . ($cn ?: $cid) . ' not updated: ' . redact_secrets($e->getMessage())); }
+            }
+        }
+        AuditService::log('channel.n8n_sync', 'channel', (int)$ch['id'], 'n8n sync: ' . count($ids) . ' workflow(s), ' . ($pushToken ? 'token pushed' : 'ID only') . ($bad ? ", $bad error(s)" : ''));
+        if ($done) flash($bad ? 'warning' : 'success', implode(' · ', $done));
+        redirect('/channels');
+    }
+
     /** Per-channel automation mode: off | ai (n8n answers) | rules (built-in welcome/away/keyword rules = legacy behaviour). */
     public function setAutomation(): void
     {

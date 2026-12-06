@@ -14,6 +14,35 @@ header('Content-Type: application/json');
 if ($path === '/__control/log') { echo json_encode(array_map(fn($l) => json_decode($l, true), array_filter(explode("\n", (string)@file_get_contents($logF))))); exit; }
 if ($path === '/__control/reset') { @unlink($logF); @unlink($failF); echo '{"ok":true}'; exit; }
 if ($path === '/__control/fail') { file_put_contents($failF, json_encode(['n' => (int)($_GET['n'] ?? 1), 'code' => (int)($_GET['code'] ?? 500)])); echo '{"ok":true}'; exit; }
+// ---- n8n Public API double (GET/PUT /api/v1/workflows, PATCH /api/v1/credentials/{id}); state in n8n_api.json
+if (str_starts_with($path, '/api/v1/') || $path === '/__control/api') {
+    $apiF = "$dir/n8n_api.json";
+    $st = is_file($apiF) ? json_decode((string)file_get_contents($apiF), true) : null;
+    if (!$st) {
+        $wa = fn($name, $pn) => ['id' => 'n' . md5($name), 'name' => $name, 'type' => 'n8n-nodes-base.whatsApp', 'typeVersion' => 1.1, 'position' => [0, 0], 'parameters' => ['phoneNumberId' => $pn, 'operation' => 'send'], 'credentials' => ['whatsAppApi' => ['id' => 'CRED1', 'name' => 'WhatsApp account']]];
+        $mk = fn($id, $name, $active, $trigDisabled) => ['id' => $id, 'name' => $name, 'active' => $active, 'connections' => new stdClass, 'settings' => ['executionOrder' => 'v1'],
+            'nodes' => [['id' => 't', 'name' => 'WhatsApp Trigger', 'type' => 'n8n-nodes-base.whatsAppTrigger', 'typeVersion' => 1, 'position' => [0, 0], 'parameters' => [], 'disabled' => $trigDisabled, 'credentials' => ['whatsAppTriggerApi' => ['id' => 'OA1', 'name' => 'oauth']]],
+                $wa('Send A', '999000000000001'), $wa('Send B', '999000000000001'), $wa('Alert owner', '999000000000009')]];
+        $st = ['workflows' => ['wfMaster' => $mk('wfMaster', 'Master draft', false, true), 'wfLive' => $mk('wfLive', 'Live automation', true, false)], 'log' => []];
+    }
+    $save = function () use (&$st, $apiF) { file_put_contents($apiF, json_encode($st)); };
+    if ($path === '/__control/api') { echo json_encode($st['log']); exit; }
+    if ($path === '/__control/api-reset') { @unlink($apiF); echo '{"ok":true}'; exit; }
+    if (!hash_equals((string)getenv('N8N_API_KEY'), (string)($_SERVER['HTTP_X_N8N_API_KEY'] ?? ''))) { http_response_code(401); echo '{"message":"unauthorized"}'; exit; }
+    $m = $_SERVER['REQUEST_METHOD']; $body = json_decode((string)file_get_contents('php://input'), true);
+    if ($m === 'GET' && $path === '/api/v1/workflows') { echo json_encode(['data' => array_values($st['workflows']), 'nextCursor' => null]); exit; }
+    if (preg_match('#^/api/v1/workflows/(\w+)$#', $path, $mm) && isset($st['workflows'][$mm[1]])) {
+        if ($m === 'GET') { echo json_encode($st['workflows'][$mm[1]]); exit; }
+        if ($m === 'PUT') {
+            $st['workflows'][$mm[1]] = array_merge($st['workflows'][$mm[1]], array_intersect_key($body, array_flip(['name', 'nodes', 'connections', 'settings'])));
+            $st['log'][] = ['op' => 'PUT', 'id' => $mm[1], 'keys' => array_keys($body)]; $save(); echo json_encode($st['workflows'][$mm[1]]); exit;
+        }
+    }
+    if ($m === 'PATCH' && preg_match('#^/api/v1/credentials/(\w+)$#', $path, $mm)) {
+        $st['log'][] = ['op' => 'PATCH', 'id' => $mm[1], 'token_sha' => hash('sha256', (string)($body['data']['accessToken'] ?? '')), 'partial' => $body['isPartialData'] ?? null]; $save(); echo '{"id":"' . $mm[1] . '"}'; exit;
+    }
+    http_response_code(404); echo '{"message":"not found"}'; exit;
+}
 if ($path !== '/hook') { http_response_code(404); exit; }
 $raw = file_get_contents('php://input');
 $ts = $_SERVER['HTTP_X_AWAN_TIMESTAMP'] ?? ''; $sig = $_SERVER['HTTP_X_AWAN_SIGNATURE'] ?? '';

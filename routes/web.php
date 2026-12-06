@@ -32,6 +32,8 @@ return [
     ['POST', '/channels/test',      [ChannelController::class, 'test'],      $perm('channels.manage')],
     ['POST', '/channels/validate',  [ChannelController::class, 'validateCredentials'], $perm('credentials.manage')],
     ['POST', '/channels/default',   [ChannelController::class, 'makeDefault'], $perm('channels.manage')],
+    ['GET',  '/channels/n8n',        [ChannelController::class, 'n8nInspect'], $perm('credentials.manage')],
+    ['POST', '/channels/n8n-sync',   [ChannelController::class, 'n8nSync'],    $perm('credentials.manage')],
     ['POST', '/channels/automation', [ChannelController::class, 'setAutomation'], $perm('channels.manage')],
 
     // users, teams, roles

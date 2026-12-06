@@ -44,6 +44,7 @@ $env = array_merge(getenv(), [
     'WHATSAPP_APP_SECRET' => $secret, 'WHATSAPP_VERIFY_TOKEN' => $verifyToken,
     'GRAPH_API_BASE' => $mockBase, 'MOCK_STATE' => $tmp . '/mock', 'SETUP_KEY' => '',
     'N8N_WEBHOOK_URL' => $n8nBase . '/hook', 'N8N_WEBHOOK_SECRET' => $n8nSecret,
+    'N8N_API_URL' => $n8nBase, 'N8N_API_KEY' => $rand(32),
 ]);
 foreach ($env as $k => $v) putenv("$k=$v");           // this process uses the same settings (to read the test DB, decrypt tokens)
 $php = PHP_BINARY;
@@ -972,6 +973,35 @@ $test(25, 'Dashboard and System Settings show whether n8n is connected, active, 
     $s = $status(['N8N_WEBHOOK_URL' => 'http://n8n.example.com/webhook/x', 'APP_ENV' => 'production']);
     t_ok($s['verdict'] === 'not_configured' && $has($s, 'https'), 'a non-https URL is refused with an explanation');
     t_ok($status()['verdict'] === 'active', 'with everything in place the verdict is “active” again');
+});
+// ---------------------------------------------------------------------------------------------------- TEST 26
+$test(26, 'Channels page: n8n API shows the Phone Number IDs / credentials in use and pushes the new ID + token (guarded)', 'auto', function () use ($app, &$CH, &$ids, $n8nControl, $one) {
+    $n8nControl('api-reset');
+    $r = $app->get('/channels/n8n'); $j = json_decode($r['body'], true);
+    t_ok(($j['ok'] ?? false) === true && count($j['workflows'] ?? []) === 2, 'the endpoint lists the two workflows that contain WhatsApp nodes');
+    $by = array_column($j['workflows'] ?? [], null, 'id');
+    t_ok(!empty($by['wfLive']['blocked']) && empty($by['wfMaster']['blocked']), 'an ACTIVE workflow with an enabled WhatsApp Trigger is blocked, the draft with the trigger disabled is not');
+    $pn = $by['wfMaster']['phone_number_ids'] ?? []; sort($pn);
+    t_ok($pn === ['999000000000001', '999000000000009'], 'the Phone Number IDs used by the n8n nodes are read from the workflow');
+    t_ok(($by['wfMaster']['credentials'][0]['name'] ?? '') === 'WhatsApp account' && !str_contains($r['body'], $CH[1]['token']), 'the credential is shown by name only; no token appears anywhere');
+    $agent = $ids['c1']->get('/channels/n8n');
+    t_ok(!str_contains($agent['body'], 'wfMaster'), 'an agent without credentials.manage cannot read it');
+
+    $app->form('/channels/n8n-sync', ['channel_id' => $CH[1]['id'], 'from' => '999000000000001', 'workflow_ids' => ['wfMaster'], 'push_token' => '1']);
+    $log = $n8nControl('api');
+    $put = array_values(array_filter($log, fn($l) => $l['op'] === 'PUT')); $patch = array_values(array_filter($log, fn($l) => $l['op'] === 'PATCH'));
+    t_ok(count($put) === 1 && $put[0]['id'] === 'wfMaster' && $put[0]['keys'] === ['name', 'nodes', 'connections', 'settings'], 'the workflow is saved once, with only name/nodes/connections/settings');
+    t_ok(count($patch) === 1 && $patch[0]['id'] === 'CRED1' && $patch[0]['token_sha'] === hash('sha256', $CH[1]['token']) && $patch[0]['partial'] === true, 'the channel’s real access token is pushed to the WhatsApp credential (partial update, once)');
+    $j2 = json_decode($app->get('/channels/n8n')['body'], true); $by2 = array_column($j2['workflows'], null, 'id'); $pn2 = $by2['wfMaster']['phone_number_ids']; sort($pn2);
+    t_ok($pn2 === ['100000000000001', '999000000000009'], 'only the chosen ID was replaced; the owner-alert node with another ID is untouched');
+    $bk = glob(__DIR__ . '/../storage/n8n-backups/workflow-wfMaster-*.json');
+    t_ok(count($bk) >= 1 && str_contains((string)file_get_contents($bk[0]), '999000000000001') && !str_contains((string)file_get_contents($bk[0]), $CH[1]['token']), 'a backup with the ORIGINAL ids was written first and holds no token');
+    foreach ($bk as $f) @unlink($f);
+    t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='channel.n8n_sync' AND details NOT LIKE ?", ['%' . substr($CH[1]['token'], 0, 12) . '%']) === 1, 'the sync is audit-logged without secrets');
+
+    $app->form('/channels/n8n-sync', ['channel_id' => $CH[1]['id'], 'from' => '999000000000001', 'workflow_ids' => ['wfLive'], 'push_token' => '1']);
+    $log2 = $n8nControl('api');
+    t_ok(count(array_filter($log2, fn($l) => $l['op'] === 'PUT' && $l['id'] === 'wfLive')) === 0, 'the active workflow with the enabled WhatsApp Trigger is never saved (Meta callback protected)');
 });
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];

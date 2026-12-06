@@ -41,6 +41,74 @@ $ago = fn(?string $t) => $t ? fmt_datetime(($t)) : null;
     </div></div></div>
   </div>
 
+  <?php if (can('credentials.manage')): ?>
+  <div class="card mb-3" id="n8nCard" data-url="<?= url('/channels/n8n') ?>">
+    <div class="card-header d-flex justify-content-between align-items-center">
+      <span><i class="fa-solid fa-diagram-project text-muted me-1"></i> n8n connection <span class="text-muted fw-normal small">— the WhatsApp Phone Number ID and credential your n8n workflows use</span></span>
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="n8nReload"><i class="fa-solid fa-rotate"></i> Refresh</button>
+    </div>
+    <div class="card-body" id="n8nBody"><div class="text-muted small"><span class="spinner-border spinner-border-sm me-1"></span> Checking n8n…</div></div>
+  </div>
+  <script>
+  (function () {
+    const card = document.getElementById('n8nCard'), body = document.getElementById('n8nBody');
+    const channels = <?= json_encode(array_map(fn($c) => ['id' => (int)$c['id'], 'name' => (string)$c['name'], 'pn' => (string)$c['phone_number_id']], $channels), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+    const csrf = <?= json_encode(csrf_token()) ?>, syncUrl = <?= json_encode(url('/channels/n8n-sync')) ?>;
+    const el = (t, a, ...kids) => { const n = document.createElement(t); for (const k in (a || {})) k === 'class' ? n.className = a[k] : n.setAttribute(k, a[k]); kids.flat().forEach(c => n.append(c instanceof Node ? c : document.createTextNode(c))); return n; };
+    const chOf = pn => channels.find(c => c.pn === pn);
+    function render(d) {
+      body.replaceChildren();
+      if (!d.ok) { body.append(el('div', { class: 'alert alert-' + (d.configured ? 'danger' : 'warning') + ' mb-0 small' }, d.error || 'n8n is not reachable.')); return; }
+      const wfs = d.workflows;
+      if (!wfs.length) { body.append(el('div', { class: 'text-muted small' }, 'Connected to n8n, but no workflow uses a WhatsApp node.')); return; }
+      const t = el('table', { class: 'table table-sm align-middle mb-3' }, el('thead', {}, el('tr', {}, ['', 'Workflow', 'Phone Number ID(s) in n8n', 'n8n credential (token)', 'Inbox match'].map(h => el('th', {}, h)))));
+      const tb = el('tbody'); const foundIds = new Set();
+      wfs.forEach(w => {
+        w.phone_number_ids.forEach(i => foundIds.add(i));
+        const cb = el('input', { type: 'checkbox', name: 'workflow_ids[]', value: w.id, class: 'form-check-input' });
+        if (w.blocked) { cb.disabled = true; }
+        const match = w.phone_number_ids.map(i => { const c = chOf(i); return el('span', { class: 'badge text-bg-' + (c ? 'success' : 'warning') + ' me-1' }, c ? '✓ ' + c.name : '⚠ not in Inbox'); });
+        tb.append(el('tr', {},
+          el('td', {}, cb),
+          el('td', {}, el('div', { class: 'fw-semibold' }, w.name), el('span', { class: 'badge text-bg-' + (w.active ? 'success' : 'secondary') }, w.active ? 'active' : 'inactive'), w.trigger_enabled ? el('span', { class: 'badge text-bg-warning ms-1', title: 'Enabled WhatsApp Trigger' }, 'trigger on') : '', w.blocked ? el('div', { class: 'small text-danger mt-1' }, w.blocked) : ''),
+          el('td', {}, w.phone_number_ids.length ? w.phone_number_ids.map(i => el('code', { class: 'me-1' }, i)) : '—', w.nodes.some(n => n.dynamic) ? el('div', { class: 'small text-muted' }, 'some nodes use an expression') : ''),
+          el('td', {}, w.credentials.length ? w.credentials.map(c => el('div', {}, el('span', { class: 'badge text-bg-secondary' }, c.name))) : '—', el('div', { class: 'small text-muted' }, 'token is hidden by n8n')),
+          el('td', {}, match.length ? match : '—')));
+      });
+      t.append(tb); body.append(el('div', { class: 'table-responsive' }, t));
+
+      const form = el('form', { method: 'post', action: syncUrl, class: 'row g-2 align-items-end border-top pt-3' });
+      form.append(el('input', { type: 'hidden', name: '_csrf', value: csrf }));
+      const chSel = el('select', { name: 'channel_id', class: 'form-select form-select-sm', required: '' }, channels.map(c => el('option', { value: c.id }, c.name + ' — ' + c.pn)));
+      const fromSel = el('select', { name: 'from', class: 'form-select form-select-sm', required: '' }, [...foundIds].map(i => el('option', { value: i }, i + (chOf(i) ? ' (' + chOf(i).name + ')' : ' (unknown)'))));
+      const tok = el('input', { type: 'checkbox', name: 'push_token', value: '1', class: 'form-check-input', checked: '' });
+      form.append(
+        el('div', { class: 'col-md-3' }, el('label', { class: 'form-label small mb-1' }, 'Push this channel'), chSel),
+        el('div', { class: 'col-md-3' }, el('label', { class: 'form-label small mb-1' }, 'replacing this n8n ID'), fromSel),
+        el('div', { class: 'col-md-3' }, el('div', { class: 'form-check' }, tok, el('label', { class: 'form-check-label small' }, 'also update the access token in the n8n credential'))),
+        el('div', { class: 'col-md-3 text-md-end' }, el('button', { class: 'btn btn-success btn-sm' }, el('i', { class: 'fa-solid fa-cloud-arrow-up' }), ' Update n8n')),
+        el('div', { class: 'col-12 small text-muted' }, 'Ticked workflows are backed up (storage/n8n-backups) and then saved in n8n; the Phone Number ID is replaced in every WhatsApp node that uses the chosen old ID. The token is sent to n8n over HTTPS and is never shown. Workflows with an active WhatsApp Trigger are blocked on purpose.'));
+      form.addEventListener('submit', ev => {
+        const n = body.querySelectorAll('input[name="workflow_ids[]"]:checked').length;
+        if (!n) { ev.preventDefault(); alert('Tick at least one workflow.'); return; }
+        // the workflow checkboxes live outside the form: copy them in
+        form.querySelectorAll('input.copy').forEach(x => x.remove());
+        body.querySelectorAll('input[name="workflow_ids[]"]:checked').forEach(c => form.append(el('input', { type: 'hidden', class: 'copy', name: 'workflow_ids[]', value: c.value })));
+        if (!confirm('Update ' + n + ' n8n workflow(s)' + (tok.checked ? ' and the WhatsApp credential token' : '') + '? A backup is saved first.')) ev.preventDefault();
+      });
+      body.append(form);
+    }
+    function load() {
+      body.replaceChildren(el('div', { class: 'text-muted small' }, 'Checking n8n…'));
+      fetch(card.dataset.url, { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+        .then(r => r.json().catch(() => ({ ok: false, error: 'Unexpected response (HTTP ' + r.status + ')' }))).then(render)
+        .catch(() => render({ ok: false, configured: true, error: 'Could not reach the inbox server.' }));
+    }
+    document.getElementById('n8nReload').addEventListener('click', load); load();
+  })();
+  </script>
+  <?php endif; ?>
+
   <?php if ($wabas): ?>
   <div class="card mb-3"><div class="card-header">WhatsApp Business Accounts <span class="text-muted fw-normal small">— the webhook subscription belongs to the WABA, not the number</span></div>
     <div class="table-responsive"><table class="table align-middle mb-0">

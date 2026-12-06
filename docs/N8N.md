@@ -87,3 +87,13 @@ on their existing mode unless you intend to change their behavior.
 
 This implementation does not execute migrations or alter production configuration; apply the migration explicitly as a
 separate deployment step.
+
+## Channels page: n8n connection (optional)
+
+Set `N8N_API_URL` (https) and `N8N_API_KEY` (n8n → Settings → n8n API) on the PHP server. The Channels page then lists the n8n workflows that
+contain WhatsApp nodes, the Phone Number ID each uses and the credential name (n8n never reveals a token), and marks whether each ID matches an
+inbox channel. **Update n8n** replaces the chosen old ID with the channel's Phone Number ID in the ticked workflows and can push the channel's access
+token to the n8n WhatsApp credential (`PATCH /credentials/{id}`; if your n8n version has no such endpoint, update the token in n8n by hand).
+Safeguards: every workflow is backed up to `storage/n8n-backups/` first; a workflow that is **active and has an enabled WhatsApp Trigger** is refused
+(saving it would make n8n re-register itself as the Meta callback); n8n rejecting a change leaves it untouched; the sync is audit-logged without secrets.
+Requires the `credentials.manage` permission.
