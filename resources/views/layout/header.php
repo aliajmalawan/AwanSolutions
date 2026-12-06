@@ -46,7 +46,7 @@ $initials = strtoupper(implode('', array_map(fn($w) => mb_substr($w, 0, 1), arra
 <meta name="theme-color" content="#001C3E">
 <title><?= e($title ?? $brand) ?> · <?= e($brand) ?></title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" rel="stylesheet">
 <link href="<?= asset('css/app.css') ?>" rel="stylesheet">
