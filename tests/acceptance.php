@@ -1028,6 +1028,20 @@ $test(27, 'Channels page: callback URL + verify token card (token only for Super
     $ar = $agent->req('POST', '/channels/verify-token', ['headers' => ['X-CSRF-Token: ' . $agent->token(), 'Accept: application/json']]);
     t_ok($ar['code'] >= 400 && !str_contains($ar['body'], $verifyToken), 'an agent calling the reveal endpoint directly is refused');
 });
+// ---------------------------------------------------------------------------------------------------- TEST 28
+$test(28, 'Dashboard: N8N_WEBHOOK_SECRET is revealable by a Super Admin only, on request, never in the page', 'auto', function () use ($app, &$ids, $n8nSecret, $one) {
+    $d = $app->get('/');
+    t_ok($d['code'] === 200 && str_contains($d['body'], 'id="n8nSecretToggle"') && !str_contains($d['body'], $n8nSecret), 'the Super Admin sees Show/Copy on the dashboard, and the secret is not in the HTML');
+    $no = $app->req('POST', '/dashboard/n8n-secret');
+    t_ok($no['code'] >= 400 && !str_contains($no['body'], $n8nSecret), 'reveal without a CSRF token is refused');
+    $ok = $app->req('POST', '/dashboard/n8n-secret', ['headers' => ['X-CSRF-Token: ' . $app->token(), 'Accept: application/json']]);
+    t_ok(($ok['json']['ok'] ?? false) === true && ($ok['json']['secret'] ?? '') === $n8nSecret && str_contains(strtolower($ok['head']), 'no-store'), 'with CSRF the Super Admin gets exactly the configured secret (no-store)');
+    t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='n8n.secret_reveal' AND details NOT LIKE ?", ['%' . $n8nSecret . '%']) >= 1, 'the reveal is audit-logged without the value');
+    $a = $ids['c1'];
+    t_ok(!str_contains($a->get('/')['body'], 'n8nSecretToggle'), 'an agent’s dashboard has no secret controls');
+    $ar = $a->req('POST', '/dashboard/n8n-secret', ['headers' => ['X-CSRF-Token: ' . $a->token(), 'Accept: application/json']]);
+    t_ok($ar['code'] >= 400 && !str_contains($ar['body'], $n8nSecret), 'an agent calling the endpoint directly is refused');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

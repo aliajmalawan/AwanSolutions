@@ -21,6 +21,7 @@ return [
     ['POST', '/settings/password', [AuthController::class, 'password'], $auth],
 
     ['GET',  '/', [DashboardController::class, 'index'], $auth],
+    ['POST', '/dashboard/n8n-secret', [DashboardController::class, 'revealN8nSecret'], $auth],   // Super Admin check inside; CSRF via global middleware
 
     // WhatsApp numbers
     ['GET',  '/channels',           [ChannelController::class, 'index'],     $perm('channels.view')],

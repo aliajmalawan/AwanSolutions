@@ -39,4 +39,17 @@ class DashboardController
         if (can('system.manage')) { try { $n8n = \App\Services\N8nService::status(); } catch (\Throwable $e) { $n8n = null; } }
         view('dashboard/index', ['title' => 'Dashboard', 'active' => 'dashboard', 'stats' => $stats, 'perChannel' => $perChannel, 'perAgent' => $perAgent, 'n8n' => $n8n]);
     }
+
+    /** Super Admin only: return N8N_WEBHOOK_SECRET on request (never part of the page HTML). POST + CSRF, rate-limited, no-store, audited without the value. */
+    public function revealN8nSecret(): void
+    {
+        $u = auth_user();
+        if (($u['role'] ?? '') !== 'super_admin') json_out(['ok' => false, 'error' => 'Only a Super Admin can reveal the n8n secret.'], 403);
+        if (!rate_limit('n8n-secret-reveal:' . (int)($u['id'] ?? 0), 12, 60, $wait)) json_out(['ok' => false, 'error' => 'Too many requests, try again in a moment.'], 429);
+        $s = \App\Services\N8nService::secret();
+        if ($s === '') json_out(['ok' => false, 'error' => 'N8N_WEBHOOK_SECRET is not configured'], 404);
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0'); header('Pragma: no-cache');
+        \App\Services\AuditService::log('n8n.secret_reveal', 'settings', null, 'Super Admin revealed or copied the n8n webhook secret');
+        json_out(['ok' => true, 'secret' => $s]);
+    }
 }
