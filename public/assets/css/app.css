@@ -510,3 +510,9 @@ a.stat-link:hover .stat-card { box-shadow:var(--shadow-md); transform:translateY
 .avatar-wrap { align-self:flex-start; }
 @media (max-width:991.98px) { .table > :not(caption) > * > * { padding:.65rem .7rem; } .table td .btn-sm { padding:.25rem .5rem; } }
 @media (max-width:575.98px) { #activeChannel { max-width:136px !important; } }
+
+/* 24h-window banner: one tidy row (text grows, button stays put); stacks on phones */
+.window-closed { flex-wrap:nowrap; gap:.75rem; padding:.6rem 1.1rem; font-size:.88rem; }
+.window-closed .wc-text { flex:1; min-width:0; line-height:1.4; }
+.window-closed .btn { margin-left:0 !important; flex:none; white-space:nowrap; }
+@media (max-width:575.98px) { .window-closed { flex-wrap:wrap; } .window-closed .btn { width:100%; } }

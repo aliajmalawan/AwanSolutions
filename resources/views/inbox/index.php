@@ -73,8 +73,9 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
       </div>
       <div class="chat-msgs" id="msgs"></div>
       <div class="window-closed d-none" id="windowBar">
-        <i class="fa-solid fa-clock-rotate-left"></i> The 24-hour reply window is closed. You can only send an approved template.
-        <button class="btn btn-sm btn-success ms-2" id="tplBtn2">Send template</button>
+        <i class="fa-solid fa-clock-rotate-left"></i>
+        <span class="wc-text"><strong>24-hour reply window closed.</strong> <span id="windowSince"></span>WhatsApp only allows an approved template now.</span>
+        <button class="btn btn-sm btn-success" id="tplBtn2">Send template</button>
       </div>
       <div class="composer" id="composer">
         <div id="attachPreview" class="small mb-1 d-none"></div>

@@ -130,6 +130,8 @@
     if ($('assignSel').options.length) $('assignSel').value = c.agent_id ?? '';
     if ($('teamSel').options.length) $('teamSel').value = c.team_id ?? '';
     $('windowBar').classList.toggle('d-none', c.window_open || !CAP.reply);
+    $('windowSince').textContent = !c.window_open && c.window_expires
+      ? 'The customer last wrote on ' + new Date(new Date(c.window_expires).getTime() - 864e5).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '. ' : '';
     // Free text and attachments need the 24h window; internal notes never do.
     $('text').disabled = !(CAP.note || (CAP.reply && c.window_open));
     $('attachBtn').disabled = !c.window_open; $('sendBtn').disabled = !c.window_open;
