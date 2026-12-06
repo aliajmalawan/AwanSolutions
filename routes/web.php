@@ -88,6 +88,7 @@ return [
     ['POST', '/api/ai/pause',  [ChatController::class, 'pauseAi'],  $perm('conversations.reply')],
     ['POST', '/api/ai/resume', [ChatController::class, 'resumeAi'], $perm('conversations.reply')],
     ['POST', '/api/n8n/reply', [N8nController::class, 'reply']],   // machine endpoint: Header Auth, no session/CSRF (see index.php)
+    ['POST', '/api/n8n/action', [N8nController::class, 'action']], // machine endpoint: Header Auth, owner/admin actions from n8n (templates, …)
     ['GET',  '/api/templates',     [ChatController::class, 'templates'],     $perm('conversations.reply')],
     ['GET',  '/api/agents',        [ChatController::class, 'agents'],        $perm('conversations.assign')],
     ['POST', '/api/send',          [ChatController::class, 'send'],          $perm('conversations.reply')],
