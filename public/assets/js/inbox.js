@@ -7,7 +7,7 @@
   // What this role may do (server re-checks every action; this only hides controls that would be refused).
   const CAP = Object.fromEntries(['reply', 'attach', 'note', 'resolve', 'assign', 'delete'].map(k => [k, root.dataset[k] === '1']));
   const hideIf = (id, cond) => $(id).classList.toggle('d-none', cond);
-  hideIf('assignSel', !CAP.assign); hideIf('teamSel', !CAP.assign); hideIf('statusSel', !CAP.resolve); hideIf('transferBtn', !CAP.assign); hideIf('resolveBtn', !CAP.resolve);
+  hideIf('fAssign', !CAP.assign); hideIf('fTeam', !CAP.assign); hideIf('fStatus', !CAP.resolve); hideIf('transferBtn', !CAP.assign); hideIf('resolveBtn', !CAP.resolve);
   hideIf('clearChatBtn', !CAP.delete);
   hideIf('attachBtn', !CAP.attach); hideIf('emojiBtn', !CAP.reply && !CAP.note); hideIf('tplBtn', !CAP.reply); hideIf('sendBtn', !CAP.reply); hideIf('noteBtn', !CAP.note);
   hideIf('composer', !CAP.reply && !CAP.note);
@@ -127,6 +127,7 @@
     $('followBtn').classList.toggle('d-none', closed || !CAP.reply); $('followBtn').classList.toggle('active', !!c.follow_up); $('followBtn').title = c.follow_up ? 'Flagged for follow-up' + (c.follow_up_reason ? ' — ' + c.follow_up_reason + '. Click to clear.' : '. Click to clear.') : 'Mark for follow-up';
     $('followTxt').textContent = c.follow_up ? 'Clear follow-up' : 'Follow-up';
     $('resolveBtn').classList.toggle('d-none', closed || !CAP.resolve); $('reopenBtn').classList.toggle('d-none', !closed || !CAP.resolve);
+    $('moreWrap').classList.toggle('d-none', ['transferBtn', 'followBtn', 'clearChatBtn'].every(i => $(i).classList.contains('d-none'))); // nothing left to offer
     if ($('assignSel').options.length) $('assignSel').value = c.agent_id ?? '';
     if ($('teamSel').options.length) $('teamSel').value = c.team_id ?? '';
     // AI control: only on channels that run in AI mode. Assigning an agent does NOT pause the AI; "Take over" does, "Resume AI" releases it.

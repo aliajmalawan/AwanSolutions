@@ -524,3 +524,58 @@ a.stat-link:hover .stat-card { box-shadow:var(--shadow-md); transform:translateY
 
 /* 24h-window banner removed from the UI (the composer is already disabled and its Template button stays available) */
 #windowBar { display:none !important; }
+
+/* =====================================================================
+   CHAT HEADER (v3): row 1 = who + the 3 things you do most; row 2 = routing fields
+   ===================================================================== */
+.chat-head { display:block; padding:.7rem 1.15rem .65rem; }
+.ch-row { display:flex; align-items:center; gap:.8rem; min-width:0; }
+.ch-title { flex:1; min-width:0; }
+.ch-title #hName { font-size:1.05rem; font-weight:750; letter-spacing:-.018em; color:var(--navy); line-height:1.25; }
+.ch-meta { display:flex; align-items:center; gap:.5rem; flex-wrap:nowrap; min-width:0; overflow:hidden; font-size:.78rem; color:var(--muted); white-space:nowrap; margin-top:1px; }
+.ch-meta > * + *::before { content:''; display:inline-block; width:3px; height:3px; border-radius:50%; background:#B9C3D6; margin-right:.5rem; vertical-align:middle; }
+.ch-meta .chip { box-shadow:none; font-size:.68rem; padding:.1rem .55rem; }
+.ch-meta .chip + * ::before { content:none; }
+.ch-actions { display:flex; align-items:center; gap:.45rem; flex:none; }
+.ch-actions .btn-sm { height:36px; border-radius:10px; display:inline-flex; align-items:center; gap:.4rem; padding:0 .85rem; font-weight:600; }
+.ch-actions #aiBtn { border-radius:20px; font-size:.82rem; }
+.ch-actions #aiBtn.btn-warning { background:#FFF1CC; border-color:#F0CE7A; color:#7A5200; }
+.ch-more { width:36px; padding:0 !important; justify-content:center; background:#F1F4FA; border-color:transparent; color:#4B5C7A; box-shadow:none; }
+.ch-more:hover,.ch-more.show { background:#E3E9F5; color:var(--navy); }
+.ch-actions .dropdown-menu { min-width:200px; font-size:.88rem; margin-top:.35rem !important; }
+.ch-actions .dropdown-item { display:flex; align-items:center; gap:.65rem; padding:.55rem .75rem; font-weight:500; }
+.ch-actions .dropdown-item i { width:16px; text-align:center; color:#7A88A3; }
+.ch-actions .dropdown-item.text-danger i { color:#D92D20; }
+.ch-actions .dropdown-item.active,.ch-actions .dropdown-item:active { background:var(--gold-l); color:#7A5200; }
+.ch-actions .dropdown-item.active i { color:var(--gold-d); }
+.ch-sub { display:flex; flex-wrap:wrap; gap:.5rem .6rem; margin-top:.6rem; padding-top:.6rem; border-top:1px solid var(--line-2); }
+.ch-sub:not(:has(.ch-field:not(.d-none))) { display:none; }
+.ch-field { display:flex; align-items:center; gap:.45rem; margin:0; }
+.ch-field > span { font-size:.66rem; font-weight:700; letter-spacing:.09em; text-transform:uppercase; color:#8591A8; }
+.ch-field .form-select { height:32px; min-height:32px; width:auto; min-width:128px; max-width:190px; padding-top:0; padding-bottom:0; font-size:.84rem; font-weight:550; border-radius:9px; background-color:#F7F9FD; border-color:#E0E6F1; }
+@media (max-width:991.98px) { .chat-head { padding:.6rem .8rem .55rem; } .ch-meta #hChannelPhone { display:none; } }
+@media (max-width:575.98px) {
+  .chat-head { padding:.5rem .6rem; } .ch-row { gap:.5rem; } .ch-actions { gap:.3rem; }
+  .ch-actions .btn-sm { padding:0 .6rem; height:38px; } .ch-more { width:38px; }
+  .ch-actions #aiBtn span { display:none; } .ch-actions #aiBtn { width:38px; padding:0 !important; justify-content:center; }
+  .ch-sub { flex-wrap:nowrap; overflow-x:auto; gap:.4rem; scrollbar-width:none; } .ch-sub::-webkit-scrollbar { display:none; }
+  .ch-field > span { display:none; } .ch-field .form-select { min-width:112px; font-size:14px; height:36px; }
+}
+
+@media (max-width:575.98px) {
+  .ch-meta #hPhone { display:none; }                      /* the name is enough on a phone; keeps channel + 24h state readable */
+  .ch-meta .chip { max-width:96px; overflow:hidden; text-overflow:ellipsis; }
+  .ch-meta > * + *::before { display:none; } .ch-meta { gap:.4rem; }
+  #emojiBtn { display:none; }                             /* the phone keyboard has emoji; frees room for the message box */
+}
+
+/* chat header fit fixes: fields share one row, meta wraps instead of clipping */
+.ch-meta { flex-wrap:wrap; overflow:visible; white-space:normal; row-gap:0; }
+.ch-meta .chip { flex:none; max-width:none; }
+.ch-meta #hChannelPhone { display:none; }
+.ch-sub { flex-wrap:nowrap; }
+.ch-field { flex:1 1 0; min-width:0; }
+.ch-field .form-select { flex:1 1 auto; min-width:0; width:100%; max-width:none; }
+@media (max-width:575.98px) { .ch-meta .chip { max-width:none; } .ch-field { flex:1 0 auto; } .ch-field .form-select { width:auto; min-width:112px; } }
+
+@media (max-width:575.98px) { .ch-sub { overflow:visible; } .ch-field { flex:1 1 0; } .ch-field .form-select { width:100%; min-width:0; padding-left:.55rem; padding-right:1.6rem; background-position:right .5rem center; } }

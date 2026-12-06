@@ -54,23 +54,34 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
     <div class="chat-empty" id="chatEmpty"><i class="fa-brands fa-whatsapp display-3"></i><div class="mt-2 fw-semibold text-body">Select a conversation</div><div class="small">Pick a chat on the left to start replying.</div></div>
     <div class="d-none flex-column h-100" id="chatPane" style="display:none">
       <div class="chat-head">
-        <button class="btn btn-sm btn-light d-lg-none" id="backBtn" aria-label="Back to conversations"><i class="fa-solid fa-arrow-left"></i></button>
-        <div class="avatar" id="hAvatar"></div>
-        <div class="flex-grow-1 min-w-0">
-          <div class="fw-semibold text-truncate" id="hName"></div>
-          <div class="small text-muted text-truncate"><span id="hPhone"></span> · <span class="chip" id="hChannel"></span> <span class="text-muted" id="hChannelPhone"></span> · <span id="hWindow"></span></div>
+        <div class="ch-row">
+          <button class="btn btn-sm btn-light d-lg-none" id="backBtn" aria-label="Back to conversations"><i class="fa-solid fa-arrow-left"></i></button>
+          <div class="avatar" id="hAvatar"></div>
+          <div class="ch-title">
+            <div class="text-truncate" id="hName"></div>
+            <div class="ch-meta"><span id="hPhone"></span><span class="chip" id="hChannel"></span><span id="hChannelPhone"></span><span id="hWindow"></span></div>
+          </div>
+          <div class="ch-actions">
+            <button class="btn btn-sm btn-outline-primary d-none" id="aiBtn"><i class="fa-solid fa-robot"></i> <span id="aiTxt"></span></button>
+            <button class="btn btn-sm btn-success" id="resolveBtn" title="Mark resolved"><i class="fa-solid fa-circle-check"></i> <span class="d-none d-md-inline">Resolve</span></button>
+            <button class="btn btn-sm btn-outline-success d-none" id="reopenBtn" title="Reopen conversation"><i class="fa-solid fa-rotate-left"></i> <span class="d-none d-md-inline">Reopen</span></button>
+            <div class="dropdown" id="moreWrap">
+              <button class="btn btn-sm btn-light ch-more" data-bs-toggle="dropdown" aria-label="More actions" aria-expanded="false" title="More actions"><i class="fa-solid fa-ellipsis-vertical"></i></button>
+              <ul class="dropdown-menu dropdown-menu-end">
+                <li><button class="dropdown-item" id="transferBtn" title="Transfer to another agent"><i class="fa-solid fa-right-left"></i> Transfer to agent</button></li>
+                <li><button class="dropdown-item" id="followBtn" title="Mark for follow-up"><i class="fa-solid fa-flag"></i> <span id="followTxt">Follow-up</span></button></li>
+                <li><button class="dropdown-item text-danger d-none" id="clearChatBtn" title="Clear all messages in this chat (the chat itself stays)"><i class="fa-solid fa-broom"></i> Clear chat</button></li>
+              </ul>
+            </div>
+          </div>
         </div>
-        <select id="teamSel" class="form-select form-select-sm" style="width:130px" title="Team" aria-label="Team"></select>
-        <select id="assignSel" class="form-select form-select-sm" style="width:150px" title="Assign" aria-label="Assign to agent"></select>
-        <select id="statusSel" class="form-select form-select-sm" style="width:110px" title="Status">
-          <option value="open">Open</option><option value="pending">Pending</option><option value="closed">Resolved</option>
-        </select>
-        <button class="btn btn-sm btn-outline-primary d-none" id="aiBtn"><i class="fa-solid fa-robot"></i> <span id="aiTxt"></span></button>
-        <button class="btn btn-sm btn-outline-secondary" id="transferBtn" title="Transfer to another agent"><i class="fa-solid fa-right-left"></i> <span class="d-none d-xxl-inline">Transfer</span></button>
-        <button class="btn btn-sm btn-outline-warning" id="followBtn" title="Mark for follow-up"><i class="fa-solid fa-flag"></i> <span class="d-none d-xxl-inline" id="followTxt">Follow-up</span></button>
-        <button class="btn btn-sm btn-success" id="resolveBtn" title="Mark resolved"><i class="fa-solid fa-circle-check"></i> <span class="d-none d-xxl-inline">Resolve</span></button>
-        <button class="btn btn-sm btn-outline-success d-none" id="reopenBtn" title="Reopen conversation"><i class="fa-solid fa-rotate-left"></i> <span class="d-none d-xxl-inline">Reopen</span></button>
-        <button class="btn btn-sm btn-outline-secondary d-none" id="clearChatBtn" title="Clear all messages in this chat (the chat itself stays)"><i class="fa-solid fa-broom"></i> <span class="d-none d-xxl-inline">Clear chat</span></button>
+        <div class="ch-sub">
+          <label class="ch-field" id="fTeam"><span>Team</span><select id="teamSel" class="form-select form-select-sm" aria-label="Team"></select></label>
+          <label class="ch-field" id="fAssign"><span>Agent</span><select id="assignSel" class="form-select form-select-sm" aria-label="Assign to agent"></select></label>
+          <label class="ch-field" id="fStatus"><span>Status</span><select id="statusSel" class="form-select form-select-sm" aria-label="Status">
+            <option value="open">Open</option><option value="pending">Pending</option><option value="closed">Resolved</option>
+          </select></label>
+        </div>
       </div>
       <div class="chat-msgs" id="msgs"></div>
       <div class="window-closed d-none" id="windowBar">
