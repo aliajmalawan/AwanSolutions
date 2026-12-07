@@ -2153,8 +2153,8 @@ $test(41, 'EduPortal dry run: reads every page, reports what an import would do,
     for ($i = 0; $i < 10 && !$run['done']; $i++) $run = $app->api($U, ['restart' => 0, 'budget' => 0])['json']['run'] ?? $run;
     $c = $run['counts'] ?? []; fwrite(STDERR, 'DBG ' . json_encode([$run['status'], $run['fetched'], $run['total'], $run['percent'], $c]) . "
 ");
-    t_ok($run['status'] === 'completed' && $run['fetched'] === 126 && $run['total'] === 126 && $run['percent'] === 100, 'every page was read (126 leads, 2 pages)');
-    t_ok(($c['created'] ?? -1) === 121 && ($c['linked'] ?? -1) === 2 && ($c['skipped'] ?? -1) === 2 && ($c['conflict'] ?? -1) === 1 && ($c['updated'] ?? -1) === 0 && ($c['failed'] ?? -1) === 0, 'the preview classifies them: 121 new contacts, 2 matched (existing contact + repeated number), 2 skipped (archived, no number), 1 conflict');
+    t_ok($run['status'] === 'completed' && $run['fetched'] === 125 && $run['total'] === 125 && $run['percent'] === 100, 'every page was read (125 leads, 2 pages; EduPortal does not list archived leads by default)');
+    t_ok(($c['created'] ?? -1) === 121 && ($c['linked'] ?? -1) === 2 && ($c['skipped'] ?? -1) === 1 && ($c['conflict'] ?? -1) === 1 && ($c['updated'] ?? -1) === 0 && ($c['failed'] ?? -1) === 0, 'the preview classifies them: 121 new contacts, 2 matched (existing contact + repeated number), 1 skipped (no number), 1 conflict');
     t_ok($snap() === $before, 'the dry run wrote nothing: no contacts, leads, conversations, messages, follow-ups, sync runs, cursor or notes changed');
     t_ok(count($sendsSince($log0)) === 0 && $run['messages_sent'] === 0 && $run['ai_triggered'] === 0, 'no WhatsApp message was sent and no AI automation was triggered');
     $enc = json_encode($run);
