@@ -157,6 +157,126 @@ CREATE TABLE `conversations` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!40101 SET character_set_client = utf8 */;
+CREATE TABLE `external_leads` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `source` varchar(40) NOT NULL,
+  `external_id` varchar(64) NOT NULL,
+  `contact_id` int(11) NOT NULL,
+  `integration_name` varchar(60) DEFAULT NULL,
+  `lead_status` varchar(30) DEFAULT NULL,
+  `archived` tinyint(1) NOT NULL DEFAULT 0,
+  `payload_hash` char(64) DEFAULT NULL,
+  `external_updated_at` datetime DEFAULT NULL,
+  `first_imported_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `last_synced_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_external_source_id` (`source`,`external_id`),
+  KEY `idx_external_contact` (`contact_id`),
+  CONSTRAINT `fk_external_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8 */;
+CREATE TABLE `external_sync_runs` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `source` varchar(40) NOT NULL,
+  `integration_name` varchar(60) DEFAULT NULL,
+  `mode` varchar(12) NOT NULL DEFAULT 'initial',
+  `status` varchar(12) NOT NULL DEFAULT 'running',
+  `next_page` int(11) NOT NULL DEFAULT 1,
+  `per_page` int(11) NOT NULL DEFAULT 100,
+  `total_expected` int(11) DEFAULT NULL,
+  `total_pages` int(11) DEFAULT NULL,
+  `fetched` int(11) NOT NULL DEFAULT 0,
+  `created` int(11) NOT NULL DEFAULT 0,
+  `linked` int(11) NOT NULL DEFAULT 0,
+  `updated` int(11) NOT NULL DEFAULT 0,
+  `unchanged` int(11) NOT NULL DEFAULT 0,
+  `skipped` int(11) NOT NULL DEFAULT 0,
+  `conflicts` int(11) NOT NULL DEFAULT 0,
+  `failed` int(11) NOT NULL DEFAULT 0,
+  `newest_updated_at` datetime DEFAULT NULL,
+  `cursor_at` datetime DEFAULT NULL,
+  `started_by` int(11) DEFAULT NULL,
+  `started_at` datetime NOT NULL,
+  `last_heartbeat_at` datetime DEFAULT NULL,
+  `finished_at` datetime DEFAULT NULL,
+  `error_message` varchar(300) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_sync_runs_source` (`source`,`id`),
+  KEY `idx_sync_runs_status` (`source`,`mode`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE `external_sync_failures` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `run_id` bigint(20) DEFAULT NULL,
+  `source` varchar(40) NOT NULL,
+  `external_id` varchar(64) NOT NULL,
+  `page` int(11) DEFAULT NULL,
+  `error` varchar(300) DEFAULT NULL,
+  `attempts` int(11) NOT NULL DEFAULT 1,
+  `status` varchar(10) NOT NULL DEFAULT 'open',
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  `resolved_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_sync_failure` (`source`,`external_id`),
+  KEY `idx_sync_failure_status` (`source`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE `external_webhook_events` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `source` varchar(40) NOT NULL,
+  `event_id` varchar(64) NOT NULL,
+  `event_type` varchar(60) NOT NULL,
+  `resource_id` varchar(64) DEFAULT NULL,
+  `delivery_id` varchar(40) DEFAULT NULL,
+  `signed_at` datetime DEFAULT NULL,
+  `payload_json` mediumtext NOT NULL,
+  `status` varchar(12) NOT NULL DEFAULT 'pending',
+  `attempts` tinyint(3) unsigned NOT NULL DEFAULT 0,
+  `next_attempt_at` datetime NOT NULL,
+  `locked_at` datetime DEFAULT NULL,
+  `result` varchar(300) DEFAULT NULL,
+  `error_message` varchar(500) DEFAULT NULL,
+  `received_at` datetime NOT NULL,
+  `processed_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_external_event` (`source`,`event_id`),
+  KEY `idx_external_event_queue` (`source`,`status`,`next_attempt_at`),
+  KEY `idx_external_event_received` (`source`,`received_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE `lead_followups` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `source` varchar(40) NOT NULL,
+  `external_id` varchar(64) NOT NULL,
+  `contact_id` int(11) NOT NULL,
+  `step` tinyint(3) unsigned NOT NULL DEFAULT 0,
+  `kind` varchar(12) NOT NULL DEFAULT 'intro',
+  `channel_id` int(11) DEFAULT NULL,
+  `scheduled_at` datetime NOT NULL,
+  `status` varchar(12) NOT NULL DEFAULT 'scheduled',
+  `reason` varchar(60) DEFAULT NULL,
+  `attempts` tinyint(3) unsigned NOT NULL DEFAULT 0,
+  `locked_at` datetime DEFAULT NULL,
+  `message_id` bigint(20) DEFAULT NULL,
+  `template_name` varchar(120) DEFAULT NULL,
+  `language` varchar(10) DEFAULT NULL,
+  `error_message` varchar(300) DEFAULT NULL,
+  `created_at` datetime NOT NULL,
+  `sent_at` datetime DEFAULT NULL,
+  `cancelled_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_lead_followup` (`source`,`external_id`,`step`),
+  KEY `idx_followup_due` (`source`,`status`,`scheduled_at`),
+  KEY `idx_followup_contact` (`contact_id`,`status`),
+  CONSTRAINT `fk_followup_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE `contact_optouts` (
+  `contact_id` int(11) NOT NULL,
+  `reason` varchar(60) DEFAULT NULL,
+  `created_at` datetime NOT NULL,
+  PRIMARY KEY (`contact_id`),
+  CONSTRAINT `fk_optout_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE `internal_notes` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `conversation_id` int(11) NOT NULL,

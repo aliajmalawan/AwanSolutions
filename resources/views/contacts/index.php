@@ -1,7 +1,7 @@
 <?php
 /** @var array $contacts @var array $convs @var array $channels */
 view('layout/header', compact('title', 'active'));
-$qs = fn(array $o = []) => '?' . http_build_query(array_filter(array_merge(['q' => $q, 'channel_id' => $channelId, 'sort' => $sort === 'recent' ? '' : $sort], $o), fn($v) => $v !== '' && $v !== 0 && $v !== null));
+$qs = fn(array $o = []) => '?' . http_build_query(array_filter(array_merge(['q' => $q, 'channel_id' => $channelId, 'source' => $source, 'sort' => $sort === 'recent' ? '' : $sort], $o), fn($v) => $v !== '' && $v !== 0 && $v !== null));
 ?>
 <div class="page-pad">
   <div class="page-head">
@@ -13,6 +13,11 @@ $qs = fn(array $o = []) => '?' . http_build_query(array_filter(array_merge(['q' 
           <option value="0">All numbers</option>
           <?php foreach ($channels as $c): ?><option value="<?= (int)$c['id'] ?>" <?= $channelId === (int)$c['id'] ? 'selected' : '' ?>><?= e($c['name']) ?></option><?php endforeach; ?>
         </select>
+        <?php if ($sources): ?><select name="source" class="form-select" style="width:170px" aria-label="Filter by lead source" onchange="this.form.submit()">
+          <option value="">All sources</option>
+          <?php foreach ($sources as $k => $n): ?><option value="<?= e($k) ?>" <?= $source === $k ? 'selected' : '' ?>><?= e(\App\Services\LeadImportService::label($k)) ?> (<?= (int)$n ?>)</option><?php endforeach; ?>
+          <option value="direct" <?= $source === 'direct' ? 'selected' : '' ?>>Direct (WhatsApp)</option>
+        </select><?php endif; ?>
         <select name="sort" class="form-select" style="width:170px" aria-label="Sort" onchange="this.form.submit()">
           <option value="recent" <?= $sort === 'recent' ? 'selected' : '' ?>>Last interaction</option>
           <option value="new" <?= $sort === 'new' ? 'selected' : '' ?>>Newest first</option>
@@ -30,6 +35,7 @@ $qs = fn(array $o = []) => '?' . http_build_query(array_filter(array_merge(['q' 
     <?php foreach ($contacts as $c): ?>
       <tr>
         <td><a class="fw-semibold text-decoration-none" href="<?= url('/contacts/view?id=' . (int)$c['id']) ?>"><?= e($c['name'] ?: '—') ?></a>
+          <?php if ($c['lead_source']): ?><span class="badge text-bg-info ms-1" title="Lead imported from <?= e(\App\Services\LeadImportService::label($c['lead_source'])) ?>"><i class="fa-solid fa-cloud-arrow-down"></i> <?= e(\App\Services\LeadImportService::label($c['lead_source'])) ?></span><?php endif; ?>
           <?php if ($c['email']): ?><div class="small text-muted"><?= e($c['email']) ?></div><?php endif; ?></td>
         <td class="text-nowrap"><?= e($c['phone_number'] ?: '+' . $c['wa_id']) ?></td>
         <td class="hide-xs small text-muted"><?= e($c['wa_id']) ?></td>
@@ -41,7 +47,7 @@ $qs = fn(array $o = []) => '?' . http_build_query(array_filter(array_merge(['q' 
         <?php endforeach; ?></td>
       </tr>
     <?php endforeach; if (!$contacts): ?>
-      <tr><td colspan="7"><?= empty_state('fa-address-book', 'No contacts found', $q !== '' || $channelId ? 'Try a different search or number.' : 'Contacts are created automatically when customers message you, or with Add contact.') ?></td></tr>
+      <tr><td colspan="7"><?= empty_state('fa-address-book', 'No contacts found', $q !== '' || $channelId || $source !== '' ? 'Try a different search, number or source.' : 'Contacts are created automatically when customers message you, or with Add contact.') ?></td></tr>
     <?php endif; ?>
     </tbody></table></div></div>
   <?php if ($pages > 1): ?>

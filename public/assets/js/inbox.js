@@ -13,7 +13,7 @@
   hideIf('composer', !CAP.reply && !CAP.note);
 
   const st = {
-    filter: root.dataset.filter || 'all', channel: +root.dataset.channel || 0, q: '',
+    filter: root.dataset.filter || 'all', channel: +root.dataset.channel || 0, source: root.dataset.source || '', q: '',
     convId: 0, conv: null, lastId: 0, lastNote: 0, items: [], file: null, tpls: [], sending: false,
   };
 
@@ -39,6 +39,7 @@
   async function loadList() {
     try {
       const p = new URLSearchParams({ filter: st.filter, channel_id: st.channel, q: st.q });
+      if (st.source) p.set('source', st.source);
       const r = await api('/api/conversations?' + p, { quiet: true });
       st.items = r.items; renderList(); renderCounts(r.counts);
     } catch (e) { /* transient */ }
@@ -65,7 +66,7 @@
             <span class="conv-preview ${c.unread ? 'fw-semibold text-body' : ''}">${esc(c.preview || 'No messages yet')}</span>
             ${c.unread ? `<span class="unread-badge">${c.unread}</span>` : ''}
           </div>
-          <div class="conv-meta"><span class="chip" style="background:${esc(c.color)}">${esc(c.channel_name)}</span>
+          <div class="conv-meta"><span class="chip" style="background:${esc(c.color)}">${esc(c.channel_name)}</span>${c.lead_source_label ? ' <span class="badge text-bg-info" title="Lead imported from ' + esc(c.lead_source_label) + '"><i class="fa-solid fa-cloud-arrow-down"></i> ' + esc(c.lead_source_label) + '</span>' : ''}
             ${c.agent_name ? ` · <span class="agent-dot ${c.agent_online ? 'on' : ''}" title="${c.agent_online ? 'Agent online' : 'Agent offline'}"></span>${esc(c.agent_name)}` : ' · <em>unassigned</em>'}${c.team_name ? ' · <i class="fa-solid fa-people-group"></i> ' + esc(c.team_name) : ''}
             ${c.follow_up ? '<span class="badge text-bg-warning" title="' + esc(c.follow_up_reason || 'Follow-up') + '"><i class="fa-solid fa-flag"></i> Follow-up</span> ' : ''}<span class="status-pill st-${esc(c.status)}">${c.status === 'closed' ? 'resolved' : esc(c.status)}</span></div>
         </div>
@@ -78,6 +79,8 @@
     document.querySelectorAll('#filters button').forEach(b => b.classList.toggle('active', b.dataset.f === st.filter));
     document.querySelectorAll('#chanList button').forEach(b => b.classList.toggle('active', +b.dataset.ch === st.channel));
     $('filterSel').value = st.filter; $('channelSel').value = st.channel;
+    document.querySelectorAll('#srcList button').forEach(b => b.classList.toggle('active', b.dataset.src === st.source));
+    if ($('sourceSel')) $('sourceSel').value = st.source;
   };
   const setFilter = f => { st.filter = f; syncFilterButtons(); loadList(); };
   const setChannel = id => {
@@ -87,6 +90,9 @@
   $('filters').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setFilter(b.dataset.f); });
   $('chanList').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setChannel(+b.dataset.ch); });
   $('filterSel').addEventListener('change', e => setFilter(e.target.value));
+  const setSource = v => { st.source = v; syncFilterButtons(); loadList(); };
+  if ($('srcList')) $('srcList').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setSource(b.dataset.src); });
+  if ($('sourceSel')) $('sourceSel').addEventListener('change', e => setSource(e.target.value));
   $('channelSel').addEventListener('change', e => setChannel(+e.target.value));
   let qTimer;
   for (const id of ['q', 'qM']) $(id).addEventListener('input', e => {
@@ -119,6 +125,7 @@
     $('hAvatar').textContent = initials(c.name);
     $('hName').textContent = c.name;
     $('hPhone').textContent = '+' + c.wa_id;
+    const hs = $('hSource'); hs.classList.toggle('d-none', !c.lead_source_label); hs.textContent = c.lead_source_label ? 'Lead · ' + c.lead_source_label : '';
     const ch = $('hChannel'); ch.textContent = c.channel_name; ch.style.background = c.color;
     $('hChannelPhone').textContent = c.display_phone ? '(' + c.display_phone + ')' : '';
     $('hWindow').innerHTML = c.window_open ? '<span class="text-success"><i class="fa-solid fa-circle" style="font-size:.5rem"></i> 24h window open</span>' : '<span class="text-warning">24h window closed</span>';

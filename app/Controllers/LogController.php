@@ -12,13 +12,15 @@ class LogController
         $dir = input('direction'); $res = input('result');
         if (in_array($dir, ['in', 'out'], true)) { $where[] = 'l.direction=?'; $args[] = $dir; }
         if ($res === 'errors') $where[] = 'l.http_status>=400';
+        $ep = (string)input('endpoint');
+        if (preg_match('/^[a-z0-9_\/ .-]{1,40}$/i', $ep)) { $where[] = 'l.endpoint LIKE ?'; $args[] = addcslashes($ep, '%_\\') . '%'; }
         if ($res === 'ok') $where[] = '(l.http_status IS NULL OR l.http_status<400)';
         if ($ch = (int)input('channel_id')) { $where[] = 'l.channel_id=?'; $args[] = $ch; }
         if (preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)input('date'))) { $where[] = 'DATE(l.created_at)=?'; $args[] = input('date'); }
         [$rows, $pages, $page, $total] = $this->paged('api_logs l LEFT JOIN whatsapp_channels c ON c.id=l.channel_id', 'l.*, c.channel_name', $where, $args, 'l.id');
         view('logs/api', [
             'title' => 'API Logs', 'active' => 'apilogs', 'rows' => $rows, 'pages' => $pages, 'page' => $page, 'total' => $total,
-            'channels' => \App\Models\Channel::all(), 'f' => ['direction' => $dir, 'result' => $res, 'channel_id' => $ch, 'date' => input('date')],
+            'channels' => \App\Models\Channel::all(), 'f' => ['direction' => $dir, 'result' => $res, 'channel_id' => $ch, 'date' => input('date'), 'endpoint' => preg_match('/^[a-z0-9_\/ .-]{1,40}$/i', $ep) ? $ep : ''],
         ]);
     }
 

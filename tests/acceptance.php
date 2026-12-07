@@ -1281,6 +1281,843 @@ $test(32, 'Templates: create a template here, it is submitted to Meta (PENDING),
     t_ok($r['code'] === 403 && count(array_filter($mockLog($m2), fn($e) => ($e['kind'] ?? '') === 'template_create')) === 0, 'an agent without the template permission cannot create templates');
     t_ok(!str_contains($ag->get('/templates')['body'], 'Create template'), 'and does not see the create button');
 });
+$test(33, 'EduPortal integration: encrypted write-only credentials, test, sync leads into contacts (no duplicates), auto sync, logs, permissions, disconnect', 'auto', function () use ($app, $appBase, $tmp, $mockBase, &$CH, $one, $pdo, $makeAgent, $agentPass, $mock, $worker) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64); $wrong = 'ep_live_abcd1234_' . str_repeat('b', 64);
+    $base = $mockBase . '/eduportal/api/v1';
+    $setting = fn(string $k) => (string)$one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+    $page = fn() => $app->get('/integrations/eduportal');
+    $edLog = fn() => $mock('edu_log') ?: [];
+    $mock('edu_leads', []);
+
+    t_ok($page()['code'] === 200 && str_contains($page()['body'], 'Sync Existing Leads') && str_contains($page()['body'], 'Test Connection'), 'the EduPortal integration page opens for an admin with all its buttons');
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal', 'base_url' => 'ftp://eduportal.pk/api', 'api_key' => $key]);
+    t_ok($setting('eduportal_key_enc') === '', 'a Base URL that is not https is refused (nothing saved)');
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal', 'base_url' => $base, 'api_key' => 'not-a-key']);
+    t_ok($setting('eduportal_key_enc') === '', 'a malformed API key is refused');
+
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
+    $enc = $setting('eduportal_key_enc');
+    t_ok($enc !== '' && !str_contains($enc, $key) && App\Services\EncryptionService::decrypt($enc) === $key, 'the API key is stored encrypted (not in clear text)');
+    $body = $page()['body'];
+    t_ok(!str_contains($body, $key) && !str_contains($body, str_repeat('a', 40)) && str_contains($body, 'EduPortal CRM'), 'the key never appears in the page (only its last 4 characters as a hint)');
+
+    // test connection: a wrong key typed in the form is tested without being saved
+    $app->form('/integrations/eduportal/test', ['name' => 'x', 'base_url' => $base, 'api_key' => $wrong]);
+    t_ok(str_contains($page()['body'], 'Test failed') && App\Services\EncryptionService::decrypt($setting('eduportal_key_enc')) === $key, 'testing a wrong key fails with a clear message and does not overwrite the saved key');
+    $app->form('/integrations/eduportal/test', ['base_url' => $base]);
+    t_ok($setting('eduportal_status') === 'connected' && str_contains($page()['body'], 'Connected'), 'Test Connection with the saved key reports Connected');
+    $log = $edLog();
+    t_ok(count($log) >= 2 && !array_filter($log, fn($e) => $e['has_key_in_url']), 'the key is sent only in the Authorization header, never in the URL');
+
+    // sync existing leads → contacts
+    $pdo->prepare("INSERT INTO contacts (wa_id,phone_number,name,notes) VALUES ('923001112222','+923001112222','Known Customer','VIP customer')")->execute();
+    $mk = fn($id, $wa, $inst, $status, $ts, $extra = []) => $extra + ['id' => $id, 'institute_name' => $inst, 'contact_name' => "Person $id", 'designation' => 'Principal', 'whatsapp_full' => $wa, 'source' => 'website', 'status' => $status, 'archived' => false, 'updated_at' => $ts, 'created_at' => $ts];
+    $leads = [
+        $mk(1, '923001112222', 'Green Valley School', 'new', '2026-12-01T10:00:00+05:00'),
+        $mk(2, '+92 301 3334444', 'City Academy', 'new', '2026-12-02T10:00:00+05:00'),
+        $mk(3, '123', 'Bad Number Co', 'new', '2026-12-03T10:00:00+05:00'),
+        $mk(4, '923015556666', 'Archived Inst', 'new', '2026-12-04T10:00:00+05:00', ['archived' => true]),
+    ];
+    $mock('edu_leads', $leads);
+    $before = (int)$one('SELECT COUNT(*) FROM contacts');
+    $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+    $after = (int)$one('SELECT COUNT(*) FROM contacts');
+    t_ok($after === $before + 1, 'a full sync creates only the one new valid contact (existing number matched, invalid number and archived lead skipped)');
+    $known = (string)$one("SELECT notes FROM contacts WHERE wa_id='923001112222'");
+    t_ok(str_starts_with($known, 'VIP customer') && str_contains($known, '--- EduPortal lead #1 ---') && str_contains($known, 'Institute: Green Valley School'), 'an existing contact keeps its notes and gets the lead details added');
+    t_ok((int)$one("SELECT COUNT(*) FROM contacts WHERE wa_id='923013334444'") === 1 && (string)$one("SELECT phone_number FROM contacts WHERE wa_id='923013334444'") === '+923013334444', 'a new lead became a contact with a normalised WhatsApp number');
+    t_ok((int)$one('SELECT COUNT(*) FROM conversations WHERE contact_id IN (SELECT id FROM contacts WHERE wa_id IN ("923001112222","923013334444")) AND channel_id IS NOT NULL') <= 1 && (int)$one('SELECT COUNT(*) FROM messages WHERE contact_id=(SELECT id FROM contacts WHERE wa_id="923013334444")') === 0, 'no message was sent and no chat was started for synced leads');
+    t_ok($setting('eduportal_last_sync_at') !== '' && str_contains($setting('eduportal_last_sync_msg'), '1 new'), 'the last sync time and result are recorded');
+
+    // sync again: nothing duplicated, and an unchanged feed makes no new writes
+    $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts') === $after && substr_count((string)$one("SELECT notes FROM contacts WHERE wa_id='923001112222'"), '--- EduPortal lead #1 ---') === 1, 'running it again duplicates neither contacts nor note blocks');
+
+    // incremental: a changed lead updates its block; with no change only one request is made
+    $leads[0] = $mk(1, '923001112222', 'Green Valley School', 'qualified', '2026-12-06T10:00:00+05:00');
+    $mock('edu_leads', $leads);
+    $app->form('/integrations/eduportal/sync', ['mode' => 'now']);
+    $known = (string)$one("SELECT notes FROM contacts WHERE wa_id='923001112222'");
+    t_ok(str_contains($known, 'Status: qualified') && !str_contains($known, 'Status: new') && substr_count($known, '--- EduPortal lead #1 ---') === 1 && str_starts_with($known, 'VIP customer'), 'Sync Now updates a changed lead in place');
+    $mock('edu_leads', $leads); // resets the request log
+    $app->form('/integrations/eduportal/sync', ['mode' => 'now']);
+    $leadCalls = array_filter($edLog(), fn($e) => str_ends_with($e['path'], '/leads'));
+    t_ok(count($leadCalls) === 1, 'an incremental sync with nothing new stops after one request');
+
+    // auto sync through the cron worker
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'auto_sync' => '1']);
+    t_ok($setting('eduportal_auto_sync') === '1' && App\Services\EncryptionService::decrypt($setting('eduportal_key_enc')) === $key, 'Auto Sync can be switched on without re-entering the key');
+    $leads[] = $mk(5, '923027778888', 'Hill Top School', 'new', '2026-12-07T09:00:00+05:00');
+    $mock('edu_leads', $leads);
+    $pdo->prepare("UPDATE settings SET svalue='2020-01-01 00:00:00' WHERE skey IN ('eduportal_last_sync_at','eduportal_checked_at')")->execute();
+    $worker();
+    t_ok((int)$one("SELECT COUNT(*) FROM contacts WHERE wa_id='923027778888'") === 1, 'the cron worker pulls new leads automatically when Auto Sync is on');
+
+    // logs never hold the key
+    $logs = $app->get('/logs/api?endpoint=eduportal');
+    t_ok($logs['code'] === 200 && str_contains($logs['body'], 'eduportal /me') && !str_contains($logs['body'], $key) && !str_contains($logs['body'], $wrong), 'EduPortal calls are listed in API Logs (filtered) without any key');
+    t_ok((int)$one("SELECT COUNT(*) FROM api_logs WHERE endpoint LIKE '%ep_live%' OR response_summary LIKE '%ep_live%' OR response_summary LIKE '%aaaaaaaaaaaaaaaa%'") === 0 && (int)$one("SELECT COUNT(*) FROM audit_logs WHERE details LIKE '%ep_live%'") === 0, 'neither API logs nor the audit trail contain the API key');
+
+    // permissions
+    $makeAgent('Integration Agent', 'agent33@acceptance.test', [$CH[1]['id']]);
+    $ag = new Client($appBase, 'agent33', $tmp);
+    $ag->login('agent33@acceptance.test', $agentPass);
+    t_ok($ag->get('/integrations/eduportal')['code'] === 403 && $ag->form('/integrations/eduportal/sync', ['mode' => 'full'])['code'] === 403 && $ag->form('/integrations/eduportal/disconnect')['code'] === 403, 'an agent cannot open, sync or disconnect the integration');
+
+    // disconnect
+    $contacts = (int)$one('SELECT COUNT(*) FROM contacts');
+    $app->form('/integrations/eduportal/disconnect');
+    t_ok($setting('eduportal_key_enc') === '' && $setting('eduportal_status') === 'disconnected' && $setting('eduportal_auto_sync') === '0' && (int)$one('SELECT COUNT(*) FROM contacts') === $contacts, 'Disconnect deletes the saved key and keeps the imported contacts');
+    $m = count($edLog()); $app->form('/integrations/eduportal/sync', ['mode' => 'now']);
+    t_ok(count($edLog()) === $m, 'after disconnecting no further requests go to EduPortal');
+});
+$test(34, 'EduPortal API connector: Bearer auth, JSON, pagination, timeouts, retries, 429 / rate-limit handling, idempotent POST, secure errors', 'auto', function () use ($mockBase, $mock) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $base = $mockBase . '/eduportal/api/v1';
+    $sleeps = []; $logs = [];
+    $mk = function (array $o = [], ?string $k = null) use ($base, $key, &$sleeps, &$logs) { return new App\Services\EduPortalClient($base, $k ?? $key, $o + ['allow_http' => true, 'sleeper' => function ($s) use (&$sleeps) { $sleeps[] = $s; }, 'logger' => function (...$a) use (&$logs) { $logs[] = $a; }]); };
+    $reqs = fn() => array_values(array_filter($mock('edu_log') ?: [], fn($e) => isset($e['path'])));
+    $reset = function (array $leads = [], array $mode = []) use ($mock, &$sleeps, &$logs) { $mock('edu_leads', $leads); if ($mode) $mock('edu_mode', $mode); $sleeps = []; $logs = []; };
+    $lead = fn($i) => ['id' => $i, 'institute_name' => "School $i", 'contact_name' => "P$i", 'whatsapp_full' => '9230000' . str_pad((string)$i, 5, '0', STR_PAD_LEFT), 'status' => 'new', 'archived' => false,
+        'updated_at' => date('c', 1790000000 + $i), 'created_at' => date('c', 1790000000 + $i)];
+
+    // auth + JSON + /me (shape taken from the OpenAPI document)
+    $reset();
+    $c = $mk();
+    $me = $c->me();
+    $r = $reqs();
+    t_ok(($me['name'] ?? '') === 'Awan Inbox key' && $me['permissions']['leads']['read'] === true && (int)$me['rate_limit_per_minute'] === 120, 'GET /me returns the key name, rate limit and per-module permissions');
+    t_ok(count($r) === 1 && $r[0]['auth_ok'] === true && !$r[0]['has_key_in_url'] && str_contains((string)$r[0]['ua'], 'EduPortalClient'), 'the key is sent as a Bearer header, never in the URL');
+    $reset(); $c->health();
+    t_ok(count($reqs()) === 1 && $reqs()[0]['auth_ok'] === false, 'GET /health is called without credentials');
+    t_ok($c->lastRateLimit()['limit'] === 120, 'the X-RateLimit headers are read');
+    t_ok(!str_contains(print_r($c, true) . print_r(new Exception('x'), true), $key) && !str_contains(json_encode($logs), $key), 'the key never shows up in a dump or in the log lines');
+
+    // auth failure: clear error, no pointless retries, key not echoed
+    $reset();
+    try { $mk([], 'ep_live_abcd1234_' . str_repeat('b', 64))->me(); $e = null; } catch (App\Services\EduPortalException $e) {}
+    t_ok($e && $e->status === 401 && $e->errorCode === 'INVALID_CREDENTIALS' && $e->requestId && $e->isAuth() && !str_contains($e->getMessage(), str_repeat('b', 20)) && count($reqs()) === 1, 'a wrong key gives a typed 401 error with the request id, and is not retried');
+
+    // pagination
+    $reset(array_map($lead, range(1, 250)));
+    $ids = []; foreach ($mk()->eachLead(['sort' => 'updated_at', 'order' => 'desc']) as $l) $ids[] = $l['id'];
+    t_ok(count($ids) === 250 && $ids[0] === 250 && $ids[249] === 1 && count($reqs()) === 3, 'eachLead() walks all 250 leads across 3 pages of 100 (newest first)');
+    $reset(array_map($lead, range(1, 250)));
+    $n = 0; foreach ($mk()->eachLead([], 2) as $_) $n++;
+    t_ok($n === 200 && count($reqs()) === 2, 'the page cap stops the walk');
+    $reset([]);
+    t_ok(iterator_count($mk()->eachLead()) === 0, 'an empty list ends cleanly');
+    try { $mk()->listLeads(['sort' => 'nonsense']); $bad = false; } catch (InvalidArgumentException $x) { $bad = true; }
+    try { $mk()->request('GET', '/leads', ['api_key' => 'x']); $bad2 = false; } catch (InvalidArgumentException $x) { $bad2 = true; }
+    t_ok($bad && $bad2, 'values the API would reject, and credentials in the query string, are refused before any request');
+
+    // temporary failures are retried with back-off
+    $reset(array_map($lead, [1]), ['fail503' => 2]);
+    $res = $mk()->listLeads();
+    t_ok(count($res['data']) === 1 && count($reqs()) === 3 && count($sleeps) === 2 && $sleeps[1] > $sleeps[0], 'a GET that fails twice with 503 is retried with growing waits and then succeeds');
+    $reset([], ['fail503' => 9]);
+    try { $mk(['max_attempts' => 3])->me(); $e = null; } catch (App\Services\EduPortalException $e) {}
+    t_ok($e && $e->status === 503 && $e->temporary && count($reqs()) === 3, 'it gives up after the configured attempts and reports a temporary error');
+
+    // 429
+    $reset([], ['rate429' => 1, 'retry_after' => 1]);
+    $mk()->me();
+    t_ok(count($reqs()) === 2 && in_array(1, $sleeps), 'a 429 with a short Retry-After waits that long and tries again');
+    $reset([], ['rate429' => 5, 'retry_after' => 60]);
+    try { $mk(['max_wait' => 15])->me(); $e = null; } catch (App\Services\EduPortalException $e) {}
+    t_ok($e && $e->isRateLimit() && $e->retryAfter === 60 && !$sleeps && count($reqs()) === 1, 'a long Retry-After is not slept through: it is reported with retryAfter so the caller can come back later');
+    $reset([], ['remaining' => 0, 'reset_in' => 3]);
+    $c = $mk(); $c->me(); $c->me();
+    t_ok(count($reqs()) === 2 && $sleeps && $sleeps[0] >= 1 && $sleeps[0] <= 4, 'when the last answer said 0 requests remain it waits for the window to reset before the next call');
+
+    // timeout (connect + request timeouts are separate, short here)
+    $reset([], ['slow' => 1]);
+    $t0 = microtime(true);
+    $c = $mk(['timeout' => 1, 'connect_timeout' => 1, 'max_attempts' => 3]); $c->me();
+    t_ok(count($reqs()) >= 2 && (microtime(true) - $t0) < 15, 'a request that times out is retried');
+    $reset([], ['slow' => 1]);
+    try { $mk(['timeout' => 1, 'max_attempts' => 1])->me(); $e = null; } catch (App\Services\EduPortalException $e) {}
+    t_ok($e && $e->status === null && $e->temporary && str_contains($e->getMessage(), 'timed out'), 'with one attempt the timeout surfaces as a clear temporary error');
+    sleep(2); // let the double finish its slow request
+
+    // POST: validation, and safe retries only with an Idempotency-Key
+    $reset();
+    try { $mk()->createLead(['institute_name' => 'Only name']); $e = null; } catch (App\Services\EduPortalException $e) {}
+    t_ok($e && $e->status === 422 && isset($e->errors['contact_name']) && str_contains($e->getMessage(), 'whatsapp_full'), '422 validation errors are surfaced field by field');
+    $reset([], ['fail503' => 1]);
+    try { $mk()->createLead(['institute_name' => 'A School', 'contact_name' => 'Ali', 'whatsapp_full' => '923001234567']); $e = null; } catch (App\Services\EduPortalException $e) {}
+    $made = array_filter($mock('edu_log') ?: [], fn($x) => isset($x['created']));
+    t_ok($e && $e->status === 503 && count($reqs()) === 1 && !$made, 'a POST without an Idempotency-Key is NOT retried after a 5xx (it might already have been created)');
+    $reset([], ['fail503' => 1]);
+    $new = $mk()->createLead(['institute_name' => 'A School', 'contact_name' => 'Ali', 'whatsapp_full' => '923001234567'], 'idem-key-0001');
+    $again = $mk()->createLead(['institute_name' => 'A School', 'contact_name' => 'Ali', 'whatsapp_full' => '923001234567'], 'idem-key-0001');
+    $made = array_filter($mock('edu_log') ?: [], fn($x) => isset($x['created']));
+    $posts = array_filter($reqs(), fn($x) => $x['method'] === 'POST');
+    t_ok(($new['id'] ?? 0) >= 1000 && $new['id'] === $again['id'] && count($made) === 1 && count($posts) === 3 && array_unique(array_column($posts, 'idem')) === ['idem-key-0001'] && str_contains((string)reset($posts)['ct'], 'application/json'), 'with an Idempotency-Key a POST is retried safely and a repeat creates nothing twice (JSON body sent)');
+    try { $mk()->createLead([], 'bad key!'); $bad = false; } catch (InvalidArgumentException $x) { $bad = true; }
+    t_ok($bad, 'an invalid Idempotency-Key is refused locally');
+
+    // base URL safety
+    $refused = 0;
+    foreach (['http://eduportal.pk/api/v1', 'https://127.0.0.1/api', 'https://10.0.0.5/api', 'https://192.168.1.10/api', 'https://user:pass@eduportal.pk/api', 'https://eduportal.pk/api?key=1', 'ftp://eduportal.pk'] as $u) {
+        try { App\Services\EduPortalClient::validateBaseUrl($u, false); } catch (InvalidArgumentException $x) { $refused++; }
+    }
+    t_ok($refused === 7, 'plain http, private/loopback addresses, embedded credentials, query strings and other schemes are refused as a Base URL');
+    t_ok(App\Services\EduPortalClient::validKeyFormat($key) && !App\Services\EduPortalClient::validKeyFormat('short') && !App\Services\EduPortalClient::validKeyFormat("$key\n"), 'the key format is checked');
+});
+$test(35, 'EduPortal lead import: normalised phone/e-mail matching, no duplicates, fill-in only, history kept, external id + source stored, unique(source, external id), idempotent', 'auto', function () use ($app, $mockBase, &$CH, $one, $pdo, $mock) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $base = $mockBase . '/eduportal/api/v1';
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
+    $mkLead = fn($id, $wa, $status = 'new', $ts = '2026-12-05T10:00:00+05:00', $extra = []) => $extra + ['id' => $id, 'institute_name' => "Institute $id", 'contact_name' => "Lead Person $id", 'designation' => 'Principal',
+        'whatsapp_full' => $wa, 'source' => 'website', 'status' => $status, 'archived' => false, 'updated_at' => $ts, 'created_at' => $ts];
+    $addContact = function (string $wa, ?string $name, ?string $email = null, ?string $phone = null, ?string $notes = null) use ($pdo) {
+        $pdo->prepare('INSERT INTO contacts (wa_id,name,email,phone_number,notes) VALUES (?,?,?,?,?)')->execute([$wa, $name, $email, $phone, $notes]);
+        return (int)$pdo->lastInsertId();
+    };
+    // existing customers
+    $A = $addContact('923451110001', 'Existing A', 'a@customer.test', '+923451110001', 'Called twice about fees');
+    $pdo->prepare('INSERT INTO conversations (channel_id,contact_id) VALUES (?,?)')->execute([$CH[1]['id'], $A]); $convA = (int)$pdo->lastInsertId();
+    foreach (['in' => 'hello', 'out' => 'hi there'] as $dir => $txt) {
+        $pdo->prepare("INSERT INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,status,sender_type) VALUES (?,?,?,?,?,'text',?,?,?)")
+            ->execute([$convA, $CH[1]['id'], $A, "wamid.p4.$dir", $dir, $txt, $dir === 'in' ? 'received' : 'sent', $dir === 'in' ? 'customer' : 'agent']);
+    }
+    $B = $addContact('920000000092', 'Legacy B', null, '+92 345 2220002');                 // number only stored in phone_number, with spaces
+    $C = $addContact('923453330003', 'Existing C', 'c@school.test');
+    $D1 = $addContact('923454440004', 'Dup One'); $D2 = $addContact('923459990099', 'Dup Two', 'd@school.test');
+    $E0 = $addContact('923456660006', 'Earlier import', null, '+923456660006', "Kept text\n\n--- EduPortal lead #110 ---\nStatus: old\n--- end EduPortal lead #110 ---");
+    $leads = [
+        $mkLead(101, '+92 345 1110001', 'new', '2026-12-01T10:00:00+05:00', ['contact_name' => 'Different Name']),
+        $mkLead(102, '923452220002', 'new', '2026-12-02T10:00:00+05:00'),
+        $mkLead(103, '923459991009', 'new', '2026-12-03T10:00:00+05:00', ['email' => 'C@School.test']),         // matched by e-mail (optional field)
+        $mkLead(104, '923454440004', 'new', '2026-12-04T10:00:00+05:00', ['email' => 'd@school.test']),         // phone → D1, e-mail → D2: ambiguous
+        $mkLead(105, '03455550005', 'new', '2026-12-05T10:00:00+05:00', ['country_code' => '+92']),             // national format
+        $mkLead(106, '12', 'new', '2026-12-06T10:00:00+05:00'),
+        $mkLead(110, '+92 345 6660006', 'qualified', '2026-12-07T10:00:00+05:00'),                              // earlier version's notes block, no link yet
+    ];
+    $mock('edu_leads', $leads);
+    $contactsBefore = (int)$one('SELECT COUNT(*) FROM contacts');
+    $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+    $msg = (string)$one("SELECT svalue FROM settings WHERE skey='eduportal_last_sync_msg'");
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts') === $contactsBefore + 1 && str_contains($msg, '1 new contact') && str_contains($msg, '4 matched') && str_contains($msg, '1 conflict') && str_contains($msg, '1 skipped'), 'import: 1 new contact; 4 leads matched existing contacts; the ambiguous lead is a conflict; the invalid number is skipped');
+    $link = fn($id) => $pdo->query("SELECT * FROM external_leads WHERE source='eduportal' AND external_id='$id'")->fetch(PDO::FETCH_ASSOC);
+    t_ok(($link(101)['contact_id'] ?? 0) == $A && ($link(102)['contact_id'] ?? 0) == $B && ($link(103)['contact_id'] ?? 0) == $C && ($link(110)['contact_id'] ?? 0) == $E0, 'phone (incl. a number stored with spaces in phone_number), normalised e-mail and an earlier import all match the RIGHT existing contact');
+    t_ok(!$link(104) && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id='106'") === 0 && (string)$one('SELECT notes FROM contacts WHERE id=?', [$D1]) === '' , 'a conflicting lead links nothing and changes neither customer; an unusable one is not stored');
+    $newC = (int)$one("SELECT contact_id FROM external_leads WHERE external_id='105'");
+    t_ok($newC > 0 && (string)$one('SELECT wa_id FROM contacts WHERE id=?', [$newC]) === '923455550005' && (string)$one('SELECT phone_number FROM contacts WHERE id=?', [$newC]) === '+923455550005', 'a national-format number (03455550005 + country code +92) is normalised to 923455550005 for the new contact');
+    $a = $pdo->query("SELECT name,email,phone_number,notes FROM contacts WHERE id=$A")->fetch(PDO::FETCH_ASSOC);
+    t_ok($a['name'] === 'Existing A' && $a['email'] === 'a@customer.test' && $a['phone_number'] === '+923451110001' && str_starts_with($a['notes'], 'Called twice about fees') && str_contains($a['notes'], 'Institute: Institute 101'), 'existing name, e-mail, phone and notes are NOT overwritten; the lead details are added in a marked block');
+    t_ok((int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$convA]) === 2 && (int)$one('SELECT id FROM conversations WHERE contact_id=?', [$A]) === $convA && (int)$one('SELECT COUNT(*) FROM conversations WHERE contact_id IN (?,?)', [$newC, $B]) === 0, 'the contact’s conversation and message history are untouched (and no chat was started)');
+    $r101 = $link(101);
+    t_ok($r101['source'] === 'eduportal' && $r101['external_id'] === '101' && $r101['integration_name'] === 'EduPortal CRM' && $r101['lead_status'] === 'new' && $r101['last_synced_at'] && $r101['external_updated_at'], 'source, EduPortal lead id, integration name, status and sync times are stored');
+    t_ok(substr_count((string)$one('SELECT notes FROM contacts WHERE id=?', [$E0]), '--- EduPortal lead #110 ---') === 1 && str_contains((string)$one('SELECT notes FROM contacts WHERE id=?', [$E0]), 'Status: qualified') && str_starts_with((string)$one('SELECT notes FROM contacts WHERE id=?', [$E0]), 'Kept text'), 'a contact imported by the earlier version is linked and its block refreshed in place (not duplicated)');
+
+    // the database constraint itself
+    $idx = $pdo->query("SELECT NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) c FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='external_leads' AND INDEX_NAME='uq_external_source_id' GROUP BY NON_UNIQUE")->fetch(PDO::FETCH_ASSOC);
+    t_ok($idx && (int)$idx['NON_UNIQUE'] === 0 && $idx['c'] === 'source,external_id', 'the database has UNIQUE(source, external_id)');
+    try { $pdo->prepare("INSERT INTO external_leads (source,external_id,contact_id) VALUES ('eduportal','101',?)")->execute([$B]); $dup = false; } catch (PDOException $e) { $dup = true; }
+    $pdo->prepare("INSERT INTO external_leads (source,external_id,contact_id) VALUES ('otherapp','101',?)")->execute([$B]);
+    t_ok($dup && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id='101'") === 2, 'the same lead id cannot be linked twice for one source, while another source may reuse the number');
+    $pdo->exec("DELETE FROM external_leads WHERE source='otherapp'");
+
+    // idempotent: a second full import changes nothing
+    $snap = fn() => md5(json_encode($pdo->query('SELECT * FROM external_leads ORDER BY id')->fetchAll(PDO::FETCH_ASSOC)) . json_encode($pdo->query('SELECT id,name,email,phone_number,notes FROM contacts ORDER BY id')->fetchAll(PDO::FETCH_ASSOC)));
+    $before = $snap(); $cnt = (int)$one('SELECT COUNT(*) FROM contacts');
+    sleep(1);
+    $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+    $msg2 = (string)$one("SELECT svalue FROM settings WHERE skey='eduportal_last_sync_msg'");
+    t_ok($snap() === $before && (int)$one('SELECT COUNT(*) FROM contacts') === $cnt && str_contains($msg2, '0 new contact') && str_contains($msg2, '5 unchanged'), 'importing the same leads again changes nothing at all (no writes, no duplicates)');
+
+    // update an imported lead: our block changes, the customer’s own text and an agent’s later note stay
+    $pdo->prepare('UPDATE contacts SET notes=CONCAT(notes, ?) WHERE id=?')->execute(["\n\nAgent: sent brochure", $A]);
+    $leads[0] = $mkLead(101, '+92 345 1110001', 'qualified', '2026-12-08T10:00:00+05:00', ['contact_name' => 'Different Name']);
+    $mock('edu_leads', $leads);
+    $app->form('/integrations/eduportal/sync', ['mode' => 'now']);
+    $n = (string)$one('SELECT notes FROM contacts WHERE id=?', [$A]);
+    t_ok(str_contains($n, 'Status: qualified') && substr_count($n, '--- EduPortal lead #101 ---') === 1 && str_contains($n, 'Agent: sent brochure') && str_starts_with($n, 'Called twice about fees') && (string)$one('SELECT name FROM contacts WHERE id=?', [$A]) === 'Existing A' && (string)$link(101)['lead_status'] === 'qualified', 'an updated lead refreshes only its own block; agent notes and the customer’s name survive');
+
+    // fetch individual leads
+    $leads[] = $mkLead(111, '923457770007', 'new', '2026-12-09T10:00:00+05:00');
+    $leads[] = $mkLead(112, '923458880008', 'new', '2026-12-09T11:00:00+05:00', ['archived' => true]);
+    $mock('edu_leads', $leads);
+    $r = $app->form('/integrations/eduportal/lead', ['lead_id' => '111']);
+    $cid111 = (int)$one("SELECT contact_id FROM external_leads WHERE external_id='111'");
+    t_ok($cid111 > 0 && str_contains((string)($r['location'] ?? ''), '/contacts/view?id=' . $cid111) && (string)$one('SELECT wa_id FROM contacts WHERE id=?', [$cid111]) === '923457770007', 'Fetch one lead imports that lead (GET /leads/111) and opens its contact');
+    $contacts = (int)$one('SELECT COUNT(*) FROM contacts');
+    $app->form('/integrations/eduportal/lead', ['lead_id' => '112']);
+    $app->form('/integrations/eduportal/lead', ['lead_id' => '99999']);
+    $app->form('/integrations/eduportal/lead', ['lead_id' => '111']);
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts') === $contacts && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id IN ('112','99999')") === 0 && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id='111'") === 1, 'an archived or unknown lead imports nothing, and fetching a lead twice never duplicates it');
+
+    // visibility + cascade
+    $page = $app->get('/contacts/view?id=' . $A)['body'];
+    t_ok(str_contains($page, 'Imported lead') && str_contains($page, '#101') && str_contains($page, 'EduPortal CRM'), 'the contact page shows the linked EduPortal lead');
+    t_ok(str_contains($app->get('/integrations/eduportal')['body'], 'Imported Leads'), 'the Integrations page shows how many leads are imported');
+    $pdo->prepare('DELETE FROM contacts WHERE id=?')->execute([$cid111]);
+    t_ok((int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id='111'") === 0, 'deleting a contact removes only its link row');
+});
+$test(36, 'EduPortal initial synchronization: paginated (100/page) import, progress + counters, resume after interruption / API outage, failed records + retry, history, cursor, lock, permissions', 'auto', function () use ($app, $appBase, $tmp, $mockBase, &$CH, $one, $pdo, $makeAgent, $agentPass, $mock) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $base = $mockBase . '/eduportal/api/v1';
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
+    $setting = fn(string $k) => (string)$one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+    $edLog = fn() => $mock('edu_log') ?: [];
+    $U = '/integrations/eduportal/import';
+    $mk = fn(int $id) => ['id' => $id, 'institute_name' => "Bulk Institute $id", 'contact_name' => "Bulk Person $id", 'designation' => 'Principal', 'whatsapp_full' => '92377' . str_pad((string)$id, 7, '0', STR_PAD_LEFT),
+        'source' => 'website', 'status' => 'new', 'archived' => false, 'created_at' => date('c', 1790000000 + $id * 60), 'updated_at' => date('c', 1790000000 + $id * 60)];
+    $drive = function (int $id) use ($app, $U) { $s = []; for ($i = 0; $i < 12; $i++) { $s = $app->api($U . '/step', ['run_id' => $id, 'budget' => 0])['json'] ?? []; if (!isset($s['run']) || $s['run']['done']) break; } return $s; };
+    $leads = array_map($mk, range(2001, 2250));                  // 250 leads → 3 pages of 100
+    $mock('edu_leads', $leads);
+    $pdo->exec("DELETE FROM external_sync_runs"); $pdo->exec("DELETE FROM external_sync_failures");
+    $contacts0 = (int)$one('SELECT COUNT(*) FROM contacts');
+    $st = $app->json($U . '/status');
+    t_ok(($st['ok'] ?? false) && array_key_exists('current', $st) && $st['current'] === null && $st['history'] === [] && $st['open_failures'] === 0, 'before any import the page has no run, no history and no failed records');
+    $body = $app->get('/integrations/eduportal')['body'];
+    t_ok(str_contains($body, 'Initial import') && str_contains($body, 'Sync history') && !str_contains($body, $key), 'the Integrations page shows the Initial import card (progress + history) and never the key');
+
+    // paginated: ONE page per step (budget 0), counters and the page pointer are saved after every page
+    $r = $app->api($U . '/start', ['mode' => 'initial']);
+    $rid = (int)($r['json']['run']['id'] ?? 0);
+    t_ok($r['code'] === 200 && $rid > 0 && $r['json']['run']['status'] === 'running' && $r['json']['run']['fetched'] === 0, 'Start import creates a run');
+    $s1 = $app->api($U . '/step', ['run_id' => $rid, 'budget' => 0])['json'];
+    t_ok($s1['run']['fetched'] === 100 && $s1['run']['page'] === 2 && $s1['run']['total'] === 250 && $s1['run']['pages'] === 3 && $s1['run']['percent'] === 40 && !$s1['run']['done'] && $s1['run']['created'] === 100 && $s1['run']['imported'] === 100, 'step 1: 100 of 250 leads fetched and imported, page pointer at 2, 40 % progress');
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts') === $contacts0 + 100 && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id BETWEEN '2001' AND '2250'") === 100, '100 contacts and 100 external-id links exist after the first page only');
+    $q = array_filter($edLog(), fn($e) => str_ends_with($e['path'], '/leads'));
+    $last = end($q);
+    t_ok($q && str_contains($last['query'], 'per_page=100') && str_contains($last['query'], 'page=1') && str_contains($last['query'], 'sort=created_at') && str_contains($last['query'], 'order=asc'), 'leads are requested one page at a time (per_page=100, oldest-created first), never the whole set');
+
+    // interrupted: the browser closes / the worker dies after page 1 → the run is "interrupted" and resumable, not restarted
+    $pdo->prepare("UPDATE external_sync_runs SET last_heartbeat_at=? WHERE id=?")->execute([date('Y-m-d H:i:s', time() - 900), $rid]);
+    $st = $app->json($U . '/status');
+    t_ok($st['current']['id'] === $rid && $st['current']['interrupted'] === true && $st['current']['resumable'] === true && $st['current']['fetched'] === 100, 'an unfinished run is reported as interrupted with its progress kept');
+    $r = $app->api($U . '/start', ['mode' => 'initial']);
+    t_ok((int)$r['json']['run']['id'] === $rid && (int)$one("SELECT COUNT(*) FROM external_sync_runs WHERE mode='initial'") === 1, 'Start/Resume continues the same run instead of starting a second one');
+
+    // the API goes down on page 3: the run PAUSES (resumable) with pages 1-2 safe
+    $mock('edu_mode', ['fail_page' => 3, 'fail_page_times' => 3]);
+    $s2 = $app->api($U . '/step', ['run_id' => $rid, 'budget' => 0])['json'];
+    t_ok($s2['run']['fetched'] === 200 && $s2['run']['page'] === 3 && !$s2['run']['done'], 'step 2 imports page 2 (200 fetched)');
+    $s3 = $app->api($U . '/step', ['run_id' => $rid, 'budget' => 0])['json'];
+    t_ok($s3['run']['status'] === 'paused' && $s3['run']['resumable'] && $s3['run']['fetched'] === 200 && $s3['run']['page'] === 3 && $s3['run']['error'] !== '' && !str_contains(json_encode($s3), $key), 'an EduPortal outage on page 3 pauses the run (error shown, progress kept, nothing lost)');
+    t_ok(str_contains($setting('eduportal_last_sync_msg'), 'paused at page 3'), 'the status card says the import paused at page 3');
+    $contactsMid = (int)$one('SELECT COUNT(*) FROM contacts');
+    $s4 = $app->api($U . '/step', ['run_id' => $rid, 'budget' => 0])['json'];
+    t_ok($s4['run']['done'] && $s4['run']['status'] === 'completed' && $s4['run']['fetched'] === 250 && $s4['run']['created'] === 250 && $s4['run']['failed'] === 0 && $s4['run']['percent'] === 100, 'Resume continues at page 3 and completes: 250 fetched, 250 new contacts, 0 failed');
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts') === $contacts0 + 250 && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id BETWEEN '2001' AND '2250'") === 250 && $contactsMid === $contacts0 + 200, 'every lead imported exactly once — no gaps, no duplicates');
+    t_ok($setting('eduportal_sync_cursor') !== '' && $s4['run']['cursor_at'] !== null && str_contains($setting('eduportal_last_sync_msg'), '250 new contact') && $setting('eduportal_last_sync_at') !== '', 'the last-sync cursor and time are recorded when the import completes');
+
+    // importing again is idempotent: everything comes back "unchanged"
+    $r = $app->api($U . '/start', ['mode' => 'initial']); $rid2 = (int)$r['json']['run']['id'];
+    t_ok($rid2 !== $rid, 'after a completed import a new run can be started');
+    $s = $drive($rid2);
+    t_ok($s['run']['status'] === 'completed' && $s['run']['fetched'] === 250 && $s['run']['unchanged'] === 250 && $s['run']['created'] === 0 && $s['run']['updated'] === 0 && (int)$one('SELECT COUNT(*) FROM contacts') === $contacts0 + 250, 'a second import creates nothing and changes nothing (250 unchanged)');
+
+    // failed records: lead 3003 cannot be saved; the other leads still import
+    $mock('edu_leads', array_merge($leads, array_map($mk, range(3001, 3005))));
+    $pdo->exec("DROP TRIGGER IF EXISTS t36_fail");
+    $pdo->exec("CREATE TRIGGER t36_fail BEFORE INSERT ON external_leads FOR EACH ROW BEGIN IF NEW.external_id = '3003' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'simulated database failure'; END IF; END");
+    $r = $app->api($U . '/start', ['mode' => 'initial']); $rid3 = (int)$r['json']['run']['id'];
+    $s = $drive($rid3);
+    t_ok($s['run']['status'] === 'completed' && $s['run']['created'] === 4 && $s['run']['failed'] === 1 && $s['run']['unchanged'] === 250 && $s['open_failures'] === 1, 'one failing lead does not stop the import: 4 new, 1 failed, 250 unchanged');
+    $f = $pdo->query("SELECT * FROM external_sync_failures WHERE source='eduportal'")->fetchAll(PDO::FETCH_ASSOC);
+    t_ok(count($f) === 1 && $f[0]['external_id'] === '3003' && $f[0]['status'] === 'open' && str_contains($f[0]['error'], 'simulated') && (int)$f[0]['page'] === 3 && !str_contains(json_encode($f), $key), 'the failed lead is stored with its error and page (no credentials)');
+    t_ok((int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id='3003'") === 0 && (int)$one("SELECT COUNT(*) FROM contacts WHERE wa_id='923770003003'") === 0, 'the failed lead left no half-imported contact behind');
+    $page = $app->get('/integrations/eduportal')['body'];
+    t_ok(str_contains($page, '3003') && str_contains($page, 'simulated database failure') && str_contains($page, 'Failed records'), 'the failed record is listed on the page');
+
+    // retry while it still fails → stays open, attempts counted; after the cause is fixed → resolved
+    $r = $app->api($U . '/start', ['mode' => 'retry']); $rr = (int)$r['json']['run']['id'];
+    $s = $drive($rr);
+    t_ok($s['run']['mode'] === 'retry' && $s['run']['failed'] === 1 && $s['open_failures'] === 1 && (int)$one("SELECT attempts FROM external_sync_failures WHERE external_id='3003'") === 2, 'Retry failed while the cause remains keeps the record open and counts the attempt');
+    $pdo->exec("DROP TRIGGER IF EXISTS t36_fail");
+    $r = $app->api($U . '/start', ['mode' => 'retry']); $rr2 = (int)$r['json']['run']['id'];
+    $s = $drive($rr2);
+    t_ok($s['run']['status'] === 'completed' && $s['run']['created'] === 1 && $s['run']['failed'] === 0 && $s['open_failures'] === 0 && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id='3003'") === 1 && (int)$one("SELECT COUNT(*) FROM contacts WHERE wa_id='923770003003'") === 1, 'after the cause is fixed, Retry failed imports exactly that lead and resolves the record');
+    t_ok((string)$one("SELECT status FROM external_sync_failures WHERE external_id='3003'") === 'resolved' && $app->api($U . '/start', ['mode' => 'retry'])['code'] === 422, 'the failure is marked resolved; with nothing left to retry the button is refused');
+
+    // an incremental "Sync Now" is recorded in the same history
+    $app->form('/integrations/eduportal/sync', ['mode' => 'now']);
+    $hist = $app->json($U . '/status')['history'];
+    $modes = array_column($hist, 'mode');
+    t_ok(in_array('initial', $modes, true) && in_array('retry', $modes, true) && in_array('incremental', $modes, true) && count($hist) >= 6 && $hist[0]['mode'] === 'incremental', 'the sync history lists initial, retry and incremental runs, newest first');
+
+    // one step at a time: a held lock makes a step report "busy" instead of running a second copy
+    $r = $app->api($U . '/start', ['mode' => 'initial']); $rid4 = (int)$r['json']['run']['id'];
+    $pdo->query("SELECT GET_LOCK('awan_eduportal_sync', 0)")->fetchColumn();
+    $s = $app->api($U . '/step', ['run_id' => $rid4, 'budget' => 0])['json'];
+    $pdo->query("SELECT RELEASE_LOCK('awan_eduportal_sync')")->fetchColumn();
+    t_ok(($s['run']['busy'] ?? false) === true && $s['run']['fetched'] === 0, 'while another step holds the lock, a second step does nothing (busy)');
+    $pdo->exec("UPDATE external_sync_runs SET status='cancelled' WHERE id=$rid4");
+
+    // permissions / secrets
+    $makeAgent('Import Agent', 'agent36@acceptance.test', [$CH[1]['id']]);
+    $ag = new Client($appBase, 'agent36', $tmp); $ag->login('agent36@acceptance.test', $agentPass);
+    t_ok($ag->get($U . '/status')['code'] === 403 && $ag->api($U . '/start', ['mode' => 'initial'])['code'] === 403 && $ag->api($U . '/step', ['run_id' => $rid])['code'] === 403, 'an agent cannot start, drive or read the import');
+    $all = json_encode($pdo->query('SELECT * FROM external_sync_runs')->fetchAll(PDO::FETCH_ASSOC)) . json_encode($pdo->query('SELECT * FROM external_sync_failures')->fetchAll(PDO::FETCH_ASSOC)) . json_encode($app->json($U . '/status'));
+    t_ok(!str_contains($all, $key) && !str_contains($all, 'ep_live') && (int)$one("SELECT COUNT(*) FROM audit_logs WHERE action LIKE 'integration.eduportal.import'") >= 3, 'no API key in the run/failure tables or the status JSON; starting and finishing imports is audited');
+    $mock('edu_mode', []);
+    $pdo->exec("DROP TRIGGER IF EXISTS t36_fail");
+});
+$test(37, 'EduPortal webhook receiver: HMAC + timestamp verified, replays and duplicates rejected, size/JSON validated, events queued and processed by the worker (no messages sent), retries, permissions', 'auto', function () use ($app, $appBase, $tmp, $mockBase, &$CH, $one, $pdo, $makeAgent, $agentPass, $worker) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $base = $mockBase . '/eduportal/api/v1';
+    $secret = 'whsec_' . str_repeat('k', 40);
+    $URL = '/api/webhooks/eduportal.php';
+    $setting = fn(string $k) => (string)$one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
+    $pdo->exec('DELETE FROM external_webhook_events');
+    $n = fn() => (int)$one('SELECT COUNT(*) FROM external_webhook_events');
+    $sig = fn(string $body, ?int $t = null, ?string $s = null) => 't=' . ($t ??= time()) . ',v1=' . hash_hmac('sha256', $t . '.' . $body, $s ?? $secret);
+    $post = fn(string $body, array $h = [], ?string $signature = null, string $ct = 'application/json') => $app->req('POST', $URL, ['raw' => $body, 'headers' => array_merge(['Content-Type: ' . $ct, 'X-EduPortal-Signature: ' . ($signature ?? $sig($body))], $h)]);
+    $lead = fn(int $id, string $status = 'new', ?string $upd = null, array $x = []) => $x + ['id' => $id, 'institute_name' => "Hook Institute $id", 'contact_name' => "Hook Person $id", 'designation' => 'Principal',
+        'whatsapp_full' => '92388' . str_pad((string)$id, 7, '0', STR_PAD_LEFT), 'source' => 'website', 'status' => $status, 'archived' => false, 'created_at' => '2026-12-07T09:00:00+05:00', 'updated_at' => $upd ?? '2026-12-07T10:00:00+05:00'];
+    $ev = fn(string $id, string $type, array $data) => json_encode(['id' => $id, 'type' => $type, 'created_at' => gmdate('c'), 'api_version' => 'v1', 'data' => $data]);
+    $msgs0 = (int)$one('SELECT COUNT(*) FROM messages'); $conv0 = (int)$one('SELECT COUNT(*) FROM conversations');
+
+    // not configured yet
+    t_ok($post($ev('evt_aaaaaaaa0001', 'lead.created', $lead(7001)))['code'] === 503 && $n() === 0, 'with no signing secret saved the receiver answers 503 and stores nothing');
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'webhook_secret' => 'short']);
+    t_ok($setting('eduportal_webhook_secret_enc') === '', 'a too-short secret is refused');
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'webhook_secret' => $secret]);
+    $enc = $setting('eduportal_webhook_secret_enc');
+    $page = $app->get('/integrations/eduportal')['body'];
+    t_ok($enc !== '' && !str_contains($enc, $secret) && App\Services\EncryptionService::decrypt($enc) === $secret && !str_contains($page, $secret) && str_contains($page, 'kkkk') && str_contains($page, $URL) && str_contains($page, 'Receiving'), 'the secret is stored encrypted, never shown again (only its last 4 characters), and the page shows the receiver URL + status');
+
+    // method, type, size
+    t_ok($app->get($URL)['code'] === 405, 'GET is refused (405)');
+    $b = $ev('evt_aaaaaaaa0002', 'lead.created', $lead(7002));
+    t_ok($post($b, [], null, 'text/plain')['code'] === 415, 'a non-JSON content type is refused (415)');
+    $big = json_encode(['id' => 'evt_aaaaaaaa0003', 'type' => 'lead.created', 'data' => ['pad' => str_repeat('x', 270000)]]);
+    t_ok($post($big)['code'] === 413 && $n() === 0, 'a body over 256 KB is refused (413)');
+
+    // signature + timestamp
+    $now = time();
+    $cases = [
+        'no signature header' => $app->req('POST', $URL, ['raw' => $b, 'headers' => ['Content-Type: application/json']]),
+        'wrong secret' => $post($b, [], $sig($b, null, 'whsec_' . str_repeat('z', 40))),
+        'tampered body' => $post(str_replace('7002', '7003', $b), [], $sig($b)),
+        'malformed header' => $post($b, [], 'v1=abc'),
+        'timestamp 10 min old' => $post($b, [], $sig($b, $now - 600)),
+        'timestamp 10 min in the future' => $post($b, [], $sig($b, $now + 600)),
+        'signature without timestamp binding' => $post($b, [], 't=' . $now . ',v1=' . hash_hmac('sha256', $b, $secret)),
+    ];
+    $bad = array_filter($cases, fn($r) => $r['code'] !== 401);
+    t_ok(!$bad && $n() === 0, 'missing, wrong, tampered, malformed, stale and future signatures are all rejected with 401 and nothing is stored' . ($bad ? ' — NOT rejected: ' . implode(', ', array_keys($bad)) : ''));
+    t_ok(str_contains($cases['timestamp 10 min old']['body'], '5-minute') && !str_contains($cases['wrong secret']['body'], $secret), 'a stale timestamp says so; a wrong signature reveals nothing');
+    t_ok($post($b, [], 't=' . $now . ',v1=' . hash_hmac('sha256', $now . '.' . $b, 'x') . ',v1=' . substr($sig($b, $now), strpos($sig($b, $now), 'v1=') + 3))['code'] === 200 && $n() === 1, 'several v1= signatures are accepted when one matches (secret rotation)');
+    $pdo->exec('DELETE FROM external_webhook_events');
+
+    // payload validation (signed, but wrong)
+    $v = [
+        'not JSON' => '{oops',
+        'JSON list' => '[1,2,3]',
+        'no id' => json_encode(['type' => 'lead.created', 'data' => []]),
+        'bad id' => json_encode(['id' => 'x y', 'type' => 'lead.created', 'data' => []]),
+        'no data' => json_encode(['id' => 'evt_aaaaaaaa0004', 'type' => 'lead.created']),
+        'bad type' => json_encode(['id' => 'evt_aaaaaaaa0005', 'type' => 'LEAD', 'data' => []]),
+    ];
+    $badv = array_filter($v, fn($body) => $post($body)['code'] !== 400);
+    t_ok(!$badv && $n() === 0, 'a correctly signed but invalid body is a 400 and is not stored' . ($badv ? ' — NOT rejected: ' . implode(', ', array_keys($badv)) : ''));
+    t_ok($post($b, ['X-EduPortal-Event-Id: evt_other000001'])['code'] === 400 && $post($b, ['X-EduPortal-Event: lead.updated'])['code'] === 400 && $n() === 0, 'event id / type headers that disagree with the body are refused');
+
+    // a valid event is QUEUED, not processed in the request, and sends nothing
+    $c0 = (int)$one('SELECT COUNT(*) FROM contacts');
+    $b1 = $ev('evt_hook00000001', 'lead.created', $lead(7001));
+    $r = $post($b1, ['X-EduPortal-Event: lead.created', 'X-EduPortal-Event-Id: evt_hook00000001', 'X-EduPortal-Delivery: 55']);
+    t_ok($r['code'] === 200 && ($r['json']['status'] ?? '') === 'queued' && ($r['json']['event_id'] ?? '') === 'evt_hook00000001' && $n() === 1, 'a valid signed event is accepted (200 queued) and stored with its event id');
+    $row = $pdo->query("SELECT * FROM external_webhook_events WHERE event_id='evt_hook00000001'")->fetch(PDO::FETCH_ASSOC);
+    t_ok($row['status'] === 'pending' && $row['event_type'] === 'lead.created' && $row['resource_id'] === '7001' && $row['delivery_id'] === '55' && $row['signed_at'] !== null && (int)$one('SELECT COUNT(*) FROM contacts') === $c0, 'it is only queued: no contact exists until the background worker runs');
+    $worker();
+    $row = $pdo->query("SELECT * FROM external_webhook_events WHERE event_id='evt_hook00000001'")->fetch(PDO::FETCH_ASSOC);
+    $cid = (int)$one("SELECT contact_id FROM external_leads WHERE external_id='7001'");
+    t_ok($row['status'] === 'processed' && str_contains($row['result'], 'new contact created') && $cid > 0 && (int)$one('SELECT COUNT(*) FROM contacts') === $c0 + 1 && (string)$one('SELECT wa_id FROM contacts WHERE id=?', [$cid]) === '923880007001', 'the worker imports it through the duplicate-safe lead import: one new contact, linked by lead id');
+
+    // duplicates / replays
+    $r2 = $post($b1, ['X-EduPortal-Event-Id: evt_hook00000001']);
+    $exact = $app->req('POST', $URL, ['raw' => $b1, 'headers' => ['Content-Type: application/json', 'X-EduPortal-Signature: ' . $sig($b1, $now - 100)]]);
+    t_ok(($r2['json']['status'] ?? '') === 'duplicate' && $r2['code'] === 200 && $exact['code'] === 200 && ($exact['json']['status'] ?? '') === 'duplicate' && $n() === 1, 'the same event delivered again (a retry or a replay with a fresh signature) is acknowledged as a duplicate and not stored again');
+    $worker();
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts') === $c0 + 1 && (string)$one("SELECT status FROM external_webhook_events WHERE event_id='evt_hook00000001'") === 'processed', 'and it is never processed twice');
+
+    // update, out-of-order, delete
+    $post($ev('evt_hook00000002', 'lead.updated', $lead(7001, 'qualified', '2026-12-07T12:00:00+05:00')));
+    $worker();
+    $notes = (string)$one('SELECT notes FROM contacts WHERE id=?', [$cid]);
+    t_ok(str_contains($notes, 'Status: qualified') && substr_count($notes, '--- EduPortal lead #7001 ---') === 1 && (string)$one("SELECT lead_status FROM external_leads WHERE external_id='7001'") === 'qualified', 'lead.updated refreshes the contact’s EduPortal block in place');
+    $post($ev('evt_hook00000003', 'lead.updated', $lead(7001, 'contacted', '2026-12-07T11:00:00+05:00')));   // older than what we hold, arrives late
+    $worker();
+    $res = (string)$one("SELECT result FROM external_webhook_events WHERE event_id='evt_hook00000003'");
+    t_ok(str_contains($res, 'newer version') && str_contains((string)$one('SELECT notes FROM contacts WHERE id=?', [$cid]), 'Status: qualified') && (string)$one("SELECT status FROM external_webhook_events WHERE event_id='evt_hook00000003'") === 'ignored', 'an older lead.updated arriving late (out of order) does not overwrite the newer data');
+    $post($ev('evt_hook00000004', 'lead.deleted', $lead(7001, 'qualified', '2026-12-07T13:00:00+05:00', ['archived' => true])));
+    $worker();
+    t_ok((int)$one("SELECT archived FROM external_leads WHERE external_id='7001'") === 1 && (int)$one('SELECT COUNT(*) FROM contacts WHERE id=?', [$cid]) === 1 && str_contains((string)$one("SELECT result FROM external_webhook_events WHERE event_id='evt_hook00000004'"), 'archived'), 'lead.deleted flags the link as archived and never deletes the contact');
+
+    // other applicable events are accepted, stored and acknowledged; they change nothing
+    $cc = (int)$one('SELECT COUNT(*) FROM contacts'); $i = 10;
+    $others = ['blog.created' => ['id' => 5, 'title' => 'Hello'], 'blog.updated' => ['id' => 5], 'job.created' => ['id' => 9, 'title' => 'Teacher'], 'job.updated' => ['id' => 9],
+               'job_application.created' => ['id' => 3, 'job_id' => 9, 'full_name' => 'A Candidate'], 'job_application.updated' => ['id' => 3, 'status' => 'shortlisted']];
+    $codes = [];
+    foreach ($others as $type => $d) $codes[] = $post($ev('evt_hook' . str_pad((string)(++$i), 8, '0', STR_PAD_LEFT), $type, $d))['code'];
+    $worker();
+    t_ok($codes === array_fill(0, 6, 200) && (int)$one("SELECT COUNT(*) FROM external_webhook_events WHERE event_type REGEXP '^(blog|job|job_application)\\\\.' AND status='ignored' AND result LIKE 'Stored for reference%'") === 6 && (int)$one('SELECT COUNT(*) FROM contacts') === $cc, 'blog, job and job_application events are accepted and recorded (no matching module, so nothing else changes)');
+    $x1 = $post($ev('evt_hook00000030', 'blog.deleted', ['id' => 5])); $x2 = $post($ev('evt_hook00000031', 'foo.bar', ['id' => 1]));
+    t_ok($x1['code'] === 200 && $x2['code'] === 200 && ($x2['json']['status'] ?? '') === 'ignored' && (string)$one("SELECT status FROM external_webhook_events WHERE event_id='evt_hook00000031'") === 'ignored', 'deletions of other kinds and unknown event types are acknowledged (200) so EduPortal stops retrying');
+
+    // failure → automatic retry with back-off → failed → manual retry
+    $pdo->exec("DROP TRIGGER IF EXISTS t37_fail");
+    $pdo->exec("CREATE TRIGGER t37_fail BEFORE INSERT ON external_leads FOR EACH ROW BEGIN IF NEW.external_id = '7002' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'simulated database failure'; END IF; END");
+    $post($ev('evt_hook00000040', 'lead.created', $lead(7002)));
+    $worker();
+    $e = $pdo->query("SELECT * FROM external_webhook_events WHERE event_id='evt_hook00000040'")->fetch(PDO::FETCH_ASSOC);
+    t_ok($e['status'] === 'pending' && (int)$e['attempts'] === 1 && str_contains($e['error_message'], 'simulated') && strtotime($e['next_attempt_at']) > time() + 30, 'a failing event is kept, its error recorded, and retried later with a growing delay');
+    $worker();
+    t_ok((int)$one("SELECT attempts FROM external_webhook_events WHERE event_id='evt_hook00000040'") === 1, 'it is not retried before its back-off has passed');
+    for ($k = 0; $k < 6; $k++) { $pdo->exec("UPDATE external_webhook_events SET next_attempt_at=NOW() WHERE event_id='evt_hook00000040' AND status='pending'"); $worker(); }
+    t_ok((string)$one("SELECT status FROM external_webhook_events WHERE event_id='evt_hook00000040'") === 'failed' && (int)$one("SELECT attempts FROM external_webhook_events WHERE event_id='evt_hook00000040'") === 5, 'after 5 attempts it is marked failed');
+    $pdo->exec("DROP TRIGGER IF EXISTS t37_fail");
+    t_ok(str_contains($app->get('/integrations/eduportal')['body'], 'Retry failed events'), 'the page offers “Retry failed events”');
+    $pdo->exec("DELETE FROM rate_limits WHERE bucket LIKE 'edu-act:%'");   // earlier tests used this minute's allowance of Integrations actions
+    $app->form('/integrations/eduportal/webhook/retry'); $worker();
+    t_ok((string)$one("SELECT status FROM external_webhook_events WHERE event_id='evt_hook00000040'") === 'processed' && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id='7002'") === 1, 'after the cause is fixed, Retry failed events processes it');
+
+    // nothing was sent to customers; no secrets leaked; permissions; disconnect
+    t_ok((int)$one('SELECT COUNT(*) FROM messages') === $msgs0 && (int)$one('SELECT COUNT(*) FROM conversations') === $conv0, 'no message and no conversation was created by any webhook (nothing for the AI to answer)');
+    $leak = json_encode($pdo->query('SELECT * FROM api_logs')->fetchAll(PDO::FETCH_ASSOC)) . json_encode($pdo->query('SELECT * FROM audit_logs')->fetchAll(PDO::FETCH_ASSOC)) . json_encode($pdo->query('SELECT * FROM external_webhook_events')->fetchAll(PDO::FETCH_ASSOC)) . $app->get('/integrations/eduportal')['body'] . $app->get('/logs/api?endpoint=webhooks')['body'];
+    t_ok(!str_contains($leak, $secret) && !str_contains($leak, hash_hmac('sha256', $now . '.' . $b, $secret)) && (int)$one("SELECT COUNT(*) FROM api_logs WHERE endpoint='webhooks/eduportal' AND direction='in'") >= 10, 'the secret and signatures appear in no log, audit entry, stored event or page; requests are listed in API Logs');
+    $makeAgent('Hook Agent', 'agent37@acceptance.test', [$CH[1]['id']]);
+    $ag = new Client($appBase, 'agent37', $tmp); $ag->login('agent37@acceptance.test', $agentPass);
+    t_ok($ag->form('/integrations/eduportal/webhook/retry')['code'] === 403, 'an agent cannot requeue webhook events');
+    $app->form('/integrations/eduportal/disconnect');
+    t_ok($setting('eduportal_webhook_secret_enc') === '' && $post($ev('evt_hook00000050', 'lead.created', $lead(7003)))['code'] === 503, 'Disconnect deletes the signing secret and the receiver stops accepting events');
+});
+$test(38, 'Unified Inbox integration: leads reuse contacts, no conversation or message is created by an import, history + assignment preserved, EduPortal shown as source, source filter in Contacts and Inbox, existing rules apply when the lead writes', 'auto', function () use ($app, $appBase, $tmp, $mockBase, &$CH, $one, $pdo, $makeAgent, $agentPass, $mock, $mockLog, $sendsSince, $customerWrites, $worker) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $base = $mockBase . '/eduportal/api/v1';
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
+    $mkLead = fn($id, $wa, $status = 'new', $extra = []) => $extra + ['id' => $id, 'institute_name' => "Inbox Institute $id", 'contact_name' => "Inbox Lead $id", 'designation' => 'Principal', 'whatsapp_full' => $wa, 'source' => 'website',
+        'status' => $status, 'archived' => false, 'created_at' => '2026-12-07T09:00:0' . ($id % 10) . '+05:00', 'updated_at' => '2026-12-07T10:00:0' . ($id % 10) . '+05:00'];
+    $agent = $makeAgent('Lead Agent', 'agent38@acceptance.test', [$CH[1]['id']]);
+    $pdo->prepare("UPDATE users SET presence='online', last_seen_at=NOW() WHERE id=?")->execute([$agent]);
+
+    // existing customers: Z already chats with us (assigned to the agent), Dan is a direct contact
+    $pdo->prepare("INSERT INTO contacts (wa_id,name,phone_number) VALUES ('923399000002','Known Z','+923399000002')")->execute(); $Z = (int)$pdo->lastInsertId();
+    $pdo->prepare("INSERT INTO contacts (wa_id,name) VALUES ('923399000009','Direct Dan')")->execute(); $Dan = (int)$pdo->lastInsertId();
+    $pdo->prepare('INSERT INTO conversations (channel_id,contact_id,last_inbound_at,last_message_at,last_message_preview) VALUES (?,?,NOW(),NOW(),?)')->execute([$CH[1]['id'], $Z, 'hello']); $convZ = (int)$pdo->lastInsertId();
+    foreach (['in' => 'hello', 'out' => 'welcome back'] as $dir => $txt) {
+        $pdo->prepare("INSERT INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,status,sender_type) VALUES (?,?,?,?,?,'text',?,?,?)")
+            ->execute([$convZ, $CH[1]['id'], $Z, "wamid.p7.$dir", $dir, $txt, $dir === 'in' ? 'received' : 'sent', $dir === 'in' ? 'customer' : 'agent']);
+    }
+    $pdo->prepare('UPDATE conversations SET assigned_agent_id=? WHERE id=?')->execute([$agent, $convZ]);
+    $pdo->prepare('INSERT INTO conversation_assignments (conversation_id,agent_id,assigned_by) VALUES (?,?,NULL)')->execute([$convZ, $agent]);
+    $pdo->exec("UPDATE settings SET svalue='0' WHERE skey IN ('auto_welcome_enabled','auto_away_enabled')");
+    $pdo->exec("REPLACE INTO settings (skey,svalue) VALUES ('auto_assign_enabled','1'), ('automation_enabled','1')");
+    $mode0 = (string)$one('SELECT automation_mode FROM whatsapp_channels WHERE id=?', [$CH[1]['id']]);
+    $pdo->prepare("UPDATE whatsapp_channels SET automation_mode='rules' WHERE id=?")->execute([$CH[1]['id']]);   // auto-assign belongs to the rules mode (in AI mode n8n owns the chat)
+
+    $leads = [$mkLead(8001, '923399000001'), $mkLead(8002, '+92 339 9000002', 'contacted')];
+    $mock('edu_leads', $leads);
+    $contacts0 = (int)$one('SELECT COUNT(*) FROM contacts'); $conv0 = (int)$one('SELECT COUNT(*) FROM conversations'); $msg0 = (int)$one('SELECT COUNT(*) FROM messages');
+    $asg0 = (int)$one('SELECT COUNT(*) FROM conversation_assignments'); $log0 = count($mockLog());
+
+    $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+    $A = (int)$one("SELECT contact_id FROM external_leads WHERE external_id='8001'"); $B = (int)$one("SELECT contact_id FROM external_leads WHERE external_id='8002'");
+    t_ok($B === $Z && $A > 0 && $A !== $Z && (int)$one('SELECT COUNT(*) FROM contacts') === $contacts0 + 1, 'lead 8002 reused the existing contact (matched by number); only lead 8001 created a contact');
+    t_ok((int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal' AND external_id IN ('8001','8002')") === 2 && (string)$one("SELECT external_id FROM external_leads WHERE contact_id=?", [$A]) === '8001', 'the EduPortal source and external lead ID are stored for both');
+    t_ok((int)$one('SELECT COUNT(*) FROM conversations') === $conv0 && (int)$one('SELECT COUNT(*) FROM messages') === $msg0, 'importing leads creates no conversation and no message (a conversation starts only the way it always does)');
+    t_ok((int)$one('SELECT assigned_agent_id FROM conversations WHERE id=?', [$convZ]) === $agent && (int)$one('SELECT COUNT(*) FROM conversation_assignments') === $asg0 && (int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$convZ]) === 2, 'the existing conversation keeps its history and its assignment (an import never reassigns)');
+    t_ok(count($sendsSince($log0)) === 0, 'nothing was sent to WhatsApp because historical leads were imported');
+    $leads[1] = $mkLead(8002, '+92 339 9000002', 'qualified', ['updated_at' => '2026-12-07T11:00:00+05:00']); $mock('edu_leads', $leads);
+    $app->form('/integrations/eduportal/sync', ['mode' => 'now']);
+    t_ok((int)$one('SELECT assigned_agent_id FROM conversations WHERE id=?', [$convZ]) === $agent && (int)$one('SELECT COUNT(*) FROM conversation_assignments') === $asg0 && count($sendsSince($log0)) === 0 && (int)$one('SELECT COUNT(*) FROM conversations') === $conv0, 'an update of an imported lead also leaves conversations, assignment and outgoing messages alone');
+
+    // source shown + filter: Contacts
+    $all = $app->get('/contacts')['body'];
+    t_ok(str_contains($all, 'Lead imported from EduPortal') && str_contains($all, 'All sources') && str_contains($all, 'Direct (WhatsApp)'), 'Contacts shows EduPortal as the source and offers a source filter');
+    $edu = $app->get('/contacts?source=eduportal')['body'];
+    t_ok(str_contains($edu, 'Inbox Lead 8001') && str_contains($edu, 'Known Z') && !str_contains($edu, 'Direct Dan'), 'Contacts filtered to EduPortal lists only imported leads');
+    $dir = $app->get('/contacts?source=direct')['body'];
+    t_ok(str_contains($dir, 'Direct Dan') && !str_contains($dir, 'Inbox Lead 8001') && !str_contains($dir, 'Known Z'), 'Contacts filtered to Direct lists only contacts that are not leads');
+    $inj = $app->get("/contacts?source=" . rawurlencode("eduportal' OR '1'='1"));
+    t_ok($inj['code'] === 200 && str_contains($inj['body'], 'Direct Dan') && str_contains($inj['body'], 'Inbox Lead 8001'), 'an unknown / malicious source value is ignored (no filter, no error)');
+
+    // source shown + filter: Inbox
+    $list = $app->json('/api/conversations?filter=all&source=eduportal');
+    $ids = array_column($list['items'] ?? [], 'id');
+    t_ok(($list['ok'] ?? false) && in_array($convZ, $ids, true) && !array_filter($list['items'], fn($i) => $i['lead_source'] !== 'eduportal' || $i['lead_source_label'] !== 'EduPortal') && !in_array((int)$one('SELECT id FROM conversations WHERE contact_id=?', [$Dan]), $ids, true), 'Inbox filtered to EduPortal returns the lead’s existing conversation, labelled EduPortal');
+    $dl = $app->json('/api/conversations?filter=all&source=direct');
+    t_ok(($dl['ok'] ?? false) && !in_array($convZ, array_column($dl['items'], 'id'), true), 'Inbox filtered to Direct excludes lead conversations');
+    $page = $app->get('/inbox')['body'];
+    t_ok(str_contains($page, 'Lead source') && str_contains($page, 'data-src="eduportal"') && str_contains($page, 'id="hSource"'), 'the Inbox shows the Lead source filter and the source badge slot');
+    t_ok(str_contains((string)@file_get_contents(__DIR__ . '/../public/assets/js/inbox.js'), 'lead_source_label'), 'the Inbox script renders the source badge in the list and the chat header');
+
+    // the lead writes in: existing inbox rules take over (contact reused, conversation created now, auto-assign, history kept)
+    $customerWrites($CH[1], '923399000001', 'Lead One', 'Assalam o Alaikum, I filled your form', 'wamid.p7.lead1');
+    $cv = $pdo->query("SELECT * FROM conversations WHERE contact_id=$A")->fetchAll(PDO::FETCH_ASSOC);
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts') === $contacts0 + 1 && count($cv) === 1 && (int)$cv[0]['channel_id'] === (int)$CH[1]['id'], 'when the lead messages us, the SAME contact gets its conversation on the number they wrote to (no duplicate contact)');
+    t_ok((int)$cv[0]['assigned_agent_id'] > 0 && (int)$one('SELECT COUNT(*) FROM conversation_assignments WHERE conversation_id=? AND assigned_by IS NULL', [$cv[0]['id']]) === 1, 'the existing auto-assignment rule (round-robin to the online user with the fewest open chats) assigned it, as the system');
+    $after = $app->json('/api/conversations?filter=all&source=eduportal');
+    $row = null; foreach ($after['items'] as $it) if ((int)$it['id'] === (int)$cv[0]['id']) $row = $it;
+    t_ok($row && $row['lead_source_label'] === 'EduPortal' && (int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=?', [$cv[0]['id']]) === 1 && count($sendsSince($log0)) === 0, 'the new conversation is labelled EduPortal, holds the customer’s message, and (with welcome/away off) nothing was sent');
+
+    // agents only see what the existing scope allows
+    $ag = new Client($appBase, 'agent38', $tmp); $ag->login('agent38@acceptance.test', $agentPass);
+    $mine = $ag->json('/api/conversations?filter=all&source=eduportal');
+    t_ok(($mine['ok'] ?? false) && count($mine['items']) >= 1 && !array_filter($mine['items'], fn($i) => $i['agent_id'] !== $agent) && !str_contains($ag->get('/contacts?source=eduportal')['body'], 'Direct Dan'), 'an agent can use the source filter, within the conversations they may already see (their own)');
+    t_ok(str_contains($app->get('/integrations/eduportal')['body'], '/contacts?source=eduportal'), 'the Integrations page links to the imported leads');
+    $pdo->exec("REPLACE INTO settings (skey,svalue) VALUES ('auto_assign_enabled','0')");
+    $pdo->prepare('UPDATE whatsapp_channels SET automation_mode=? WHERE id=?')->execute([$mode0, $CH[1]['id']]);
+});
+$test(39, 'AI agent automation for EduPortal leads: opt-in + template-only, never historical, no duplicates, stops on reply / opt-out / human, handover, schedule, language, knowledge context', 'auto', function () use ($app, $appBase, $tmp, $mockBase, &$CH, $one, $all, $pdo, $makeAgent, $agentPass, $mock, $mockLog, $sendsSince, $customerWrites, $worker) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $base = $mockBase . '/eduportal/api/v1';
+    $secret = 'whsec_' . str_repeat('k', 40);
+    $URL = '/api/webhooks/eduportal.php';
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key, 'webhook_secret' => $secret]);
+    $mode0 = (string)$one('SELECT automation_mode FROM whatsapp_channels WHERE id=?', [$CH[1]['id']]);
+    $keepSettings = [];
+    foreach (['automation_enabled', 'ai_auto_reply_enabled', 'hours_days', 'hours_start', 'hours_end', 'auto_welcome_enabled', 'auto_away_enabled', 'auto_assign_enabled'] as $k) $keepSettings[$k] = $one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+    $setS = fn(string $k, string $v) => $pdo->prepare('REPLACE INTO settings (skey,svalue) VALUES (?,?)')->execute([$k, $v]);
+    foreach (['automation_enabled' => '1', 'ai_auto_reply_enabled' => '1', 'hours_days' => '1,2,3,4,5,6,7', 'hours_start' => '00:00', 'hours_end' => '23:59', 'auto_welcome_enabled' => '0', 'auto_away_enabled' => '0', 'auto_assign_enabled' => '0'] as $k => $v) $setS($k, $v);
+    $pdo->prepare("UPDATE whatsapp_channels SET automation_mode='rules' WHERE id=?")->execute([$CH[1]['id']]);
+    $pdo->exec("DELETE FROM lead_followups"); $pdo->exec("DELETE FROM contact_optouts"); $pdo->exec("DELETE FROM settings WHERE skey IN ('lead_ai_since','lead_ai_scan_msg_id')");
+
+    // templates (approved, 1 variable) for three languages
+    $body = fn($t) => [['type' => 'BODY', 'text' => $t]];
+    $mock('templates', ['waba' => $CH[1]['waba'], 'list' => [
+        ['name' => 'lead_hello_en', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => $body('Hello {{1}}, thanks for your interest in EduPortal.')],
+        ['name' => 'lead_hello_ur', 'language' => 'ur', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => $body('السلام علیکم {{1}}')],
+        ['name' => 'lead_hello_rm', 'language' => 'en_US', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => $body('Assalam o Alaikum {{1}}, shukriya.')],
+        ['name' => 'lead_followup_en', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => $body('Hi {{1}}, any questions?')],
+        ['name' => 'lead_two_vars', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => $body('Hi {{1}} of {{2}}')],
+        ['name' => 'lead_pending', 'language' => 'en', 'status' => 'PENDING', 'category' => 'MARKETING', 'components' => $body('Sale {{1}}')],
+    ]]);
+    $app->form('/templates/sync', ['channel_id' => $CH[1]['id']]);
+    $tid = fn(string $n) => (int)$one('SELECT id FROM message_templates WHERE channel_id=? AND template_name=?', [$CH[1]['id'], $n]);
+    [$tEn, $tUr, $tRm, $tFu, $tTwo, $tPend] = [$tid('lead_hello_en'), $tid('lead_hello_ur'), $tid('lead_hello_rm'), $tid('lead_followup_en'), $tid('lead_two_vars'), $tid('lead_pending')];
+    $agent = $makeAgent('Auto Agent', 'agent39@acceptance.test', [$CH[1]['id']]);
+    $ag = new Client($appBase, 'agent39', $tmp); $ag->login('agent39@acceptance.test', $agentPass);
+
+    $form = fn(array $o = []) => $o + ['enabled' => '1', 'consent' => '1', 'channel_id' => $CH[1]['id'], 'max_age' => '24', 'lang' => 'en', 'business_hours' => '1',
+        'steps' => [['delay' => '0', 'variants' => ['en' => $tEn, 'ur' => $tUr, 'roman' => $tRm], 'vars' => ['name']], ['delay' => '30', 'variants' => ['en' => $tFu], 'vars' => ['name']]],
+        'agent' => 'admissions-agent', 'kkey' => 'eduportal-products', 'ktext' => 'EduPortal sells school management software. Plans: Basic, Pro.', 'optout' => 'stop,unsubscribe', 'handover' => 'human,call me'];
+    $S = fn(string $k) => (string)$one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+
+    // permissions + validation
+    t_ok($ag->get('/integrations/eduportal/automation')['code'] === 403 && $ag->form('/integrations/eduportal/automation', $form())['code'] === 403 && $S('lead_ai_enabled') !== '1', 'an agent cannot open or change the automation settings (403)');
+    $page = $app->get('/integrations/eduportal/automation');
+    t_ok($page['code'] === 200 && str_contains($page['body'], 'Follow-up schedule') && str_contains($page['body'], 'opted in') || str_contains($page['body'], 'agreed to be contacted'), 'admin sees the automation page');
+    $app->form('/integrations/eduportal/automation', $form(['consent' => '']));
+    t_ok($S('lead_ai_enabled') !== '1', 'automation cannot be enabled without the opt-in confirmation');
+    $bad = $form(); $bad['steps'][0]['variants'] = ['en' => $tPend];
+    $app->form('/integrations/eduportal/automation', $bad);
+    t_ok($S('lead_ai_enabled') !== '1', 'a template that is not approved is refused');
+    $bad = $form(); $bad['steps'][0]['variants'] = ['en' => $tTwo];
+    $app->form('/integrations/eduportal/automation', $bad);
+    t_ok($S('lead_ai_enabled') !== '1', 'a template whose variable count does not match the selected variables is refused');
+    $bad = $form(); $bad['steps'][1]['delay'] = '0';
+    $app->form('/integrations/eduportal/automation', $bad);
+    t_ok($S('lead_ai_enabled') !== '1', 'delays that do not increase are refused');
+    $bad = $form(['steps' => []]);
+    $app->form('/integrations/eduportal/automation', $bad);
+    t_ok($S('lead_ai_enabled') !== '1', 'at least one step is required');
+
+    $before = time();
+    $app->form('/integrations/eduportal/automation', $form());
+    $since = (int)strtotime($S('lead_ai_since'));
+    t_ok($S('lead_ai_enabled') === '1' && $S('lead_ai_consent') === '1' && $since >= $before - 2 && $since <= time() + 2 && count(json_decode($S('lead_ai_schedule'), true)) === 2, 'a valid save enables automation, records the start time and stores two steps');
+    t_ok(str_contains($app->get('/integrations/eduportal/automation')['body'], 'admissions-agent') && !str_contains($app->get('/integrations/eduportal/automation')['body'], $key), 'the page shows the settings and never a credential');
+
+    // helpers
+    $sig = fn(string $b, ?int $t = null) => 't=' . ($t ??= time()) . ',v1=' . hash_hmac('sha256', $t . '.' . $b, $secret);
+    $evn = 0;
+    $hook = function (string $type, array $lead) use ($app, $URL, $sig, &$evn, $worker) {
+        $b = json_encode(['id' => 'evt_p8' . str_pad((string)(++$evn), 8, '0', STR_PAD_LEFT), 'type' => $type, 'created_at' => gmdate('c'), 'api_version' => 'v1', 'data' => $lead]);
+        $r = $app->req('POST', $URL, ['raw' => $b, 'headers' => ['Content-Type: application/json', 'X-EduPortal-Signature: ' . $sig($b)]]);
+        $worker(); return [$r, $b];
+    };
+    $wa = fn(int $id) => '92377' . str_pad((string)$id, 7, '0', STR_PAD_LEFT);
+    $lead = fn(int $id, ?int $age = 0, string $status = 'new') => ['id' => $id, 'institute_name' => "Auto Institute $id", 'contact_name' => "Auto Person $id", 'designation' => 'Principal', 'whatsapp_full' => $wa($id), 'source' => 'website',
+        'status' => $status, 'archived' => false, 'created_at' => date('c', time() - $age), 'updated_at' => date('c', time() - $age)];
+    $fu = fn(int $id) => $all('SELECT step,status,reason,template_name FROM lead_followups WHERE external_id=? ORDER BY step', [(string)$id]);
+    $st = fn(int $id, int $step = 0) => (string)(($fu($id)[$step]['status'] ?? '') . ':' . ($fu($id)[$step]['reason'] ?? ''));
+    $log0 = count($mockLog());
+
+    // 1) historical / pre-start leads never get messages
+    $hook('lead.created', $lead(9101, 3 * 86400));
+    t_ok($st(9101) === 'skipped:historical_lead' && count($fu(9101)) === 1, 'a lead older than the maximum age is recorded as skipped (historical_lead), nothing scheduled');
+    $hook('lead.created', $lead(9102, 600));
+    t_ok($st(9102) === 'skipped:before_automation_enabled', 'a lead created before automation was enabled is skipped even if it is recent');
+    $contactEx = $pdo->prepare("INSERT INTO contacts (wa_id,name) VALUES (?,?)"); $contactEx->execute([$wa(9103), 'Existing Customer']); $cx = (int)$pdo->lastInsertId();
+    $pdo->prepare('INSERT INTO conversations (channel_id,contact_id,last_message_at) VALUES (?,?,NOW())')->execute([$CH[1]['id'], $cx]); $cvx = (int)$pdo->lastInsertId();
+    $pdo->prepare("INSERT INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,status,sender_type) VALUES (?,?,?,'wamid.p8.old','in','text','hi','received','customer')")->execute([$cvx, $CH[1]['id'], $cx]);
+    $hook('lead.created', $lead(9103));
+    t_ok($st(9103) === 'skipped:existing_customer', 'an existing customer who already chatted with us is never auto-messaged');
+    $hook('lead.created', $lead(9104, 0, 'contacted'));
+    t_ok($st(9104) === 'skipped:lead_not_new', 'a lead that is not in status “new” is skipped');
+    t_ok(count($sendsSince($log0)) === 0, 'nothing at all was sent for historical, pre-start, existing or non-new leads');
+    // initial/sync imports never schedule
+    $mock('edu_leads', [$lead(9105)]);
+    $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+    t_ok(!$fu(9105) && count($sendsSince($log0)) === 0, 'a lead arriving through a manual/initial import is not scheduled and nothing is sent');
+
+    // 2) a fresh lead: sent exactly once, as a template, by the automation sender
+    $hook('lead.created', $lead(9001));
+    $m = $all("SELECT m.id,m.sender_type,m.is_auto,m.message_type,m.status FROM messages m JOIN contacts c ON c.id=m.contact_id WHERE c.wa_id=? AND m.direction='out'", [$wa(9001)]);
+    t_ok(count($m) === 1 && $m[0]['sender_type'] === 'automation' && (int)$m[0]['is_auto'] === 1 && $m[0]['message_type'] === 'template' && count($sendsSince($log0)) === 1, 'a fresh lead gets exactly one approved template, recorded as an automation message');
+    t_ok($st(9001, 0) === 'sent:' && $st(9001, 1) === 'scheduled:' && ($fu(9001)[0]['template_name'] ?? '') === 'lead_hello_en', 'step 1 is marked sent (English template) and step 2 stays scheduled');
+    $worker(); $worker();
+    $hook('lead.created', $lead(9001)); // same lead again (new event id)
+    $dupBody = json_encode(['id' => 'evt_p8dupe0001', 'type' => 'lead.created', 'created_at' => gmdate('c'), 'api_version' => 'v1', 'data' => $lead(9001)]);
+    for ($i = 0; $i < 2; $i++) $app->req('POST', $URL, ['raw' => $dupBody, 'headers' => ['Content-Type: application/json', 'X-EduPortal-Signature: ' . $sig($dupBody)]]);
+    $worker();
+    t_ok(count($sendsSince($log0)) === 1 && (int)$one("SELECT COUNT(*) FROM lead_followups WHERE external_id='9001'") === 2, 'repeated workers, repeated and duplicate events never send twice or schedule twice');
+
+    // 3) the AI agent gets the lead context when the customer replies
+    $pdo->prepare("UPDATE whatsapp_channels SET automation_mode='ai' WHERE id=?")->execute([$CH[1]['id']]);
+    $customerWrites($CH[1], $wa(9001), 'Auto Person 9001', 'Yes, tell me about the Pro plan', 'wamid.p8.reply1');
+    t_ok($st(9001, 1) === 'cancelled:customer_replied', 'the customer’s reply cancels the remaining follow-ups');
+    $cv = (int)$one('SELECT cv.id FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE c.wa_id=?', [$wa(9001)]);
+    $pl = json_decode((string)$one("SELECT payload_json FROM n8n_outbox WHERE conversation_id=? AND event_type='message.received' ORDER BY id DESC LIMIT 1", [$cv]), true);
+    $L = $pl['lead'] ?? $pl['data']['lead'] ?? $pl['message']['lead'] ?? null;
+    $flat = json_encode($pl);
+    t_ok(str_contains($flat, 'admissions-agent') && str_contains($flat, 'eduportal-products') && str_contains($flat, 'school management software'), 'the n8n message event carries the agent profile, knowledge key and product knowledge for EduPortal leads');
+    t_ok(!str_contains($flat, $key) && !str_contains($flat, $secret), 'that event contains no credential');
+    $pdo->prepare("UPDATE whatsapp_channels SET automation_mode='rules' WHERE id=?")->execute([$CH[1]['id']]);
+
+    // 4) opt-out
+    $hook('lead.created', $lead(9002)); $log1 = count($mockLog());
+    $customerWrites($CH[1], $wa(9002), 'Auto Person 9002', 'STOP', 'wamid.p8.stop');
+    $c2 = (int)$one('SELECT id FROM contacts WHERE wa_id=?', [$wa(9002)]);
+    t_ok((int)$one('SELECT COUNT(*) FROM contact_optouts WHERE contact_id=?', [$c2]) === 1 && $st(9002, 1) === 'cancelled:opted_out' && (int)$one('SELECT ai_paused FROM conversations WHERE contact_id=?', [$c2]) === 1, 'STOP records an opt-out, cancels follow-ups and keeps the AI quiet');
+    $hook('lead.updated', $lead(9002) + ['notes' => 'x']); $worker();
+    t_ok(count($sendsSince($log1)) === 0, 'an opted-out customer receives nothing more');
+
+    // 5) asks for a person
+    $hook('lead.created', $lead(9003));
+    $customerWrites($CH[1], $wa(9003), 'Auto Person 9003', 'Please can I talk to a human', 'wamid.p8.human');
+    $c3 = (int)$one('SELECT id FROM contacts WHERE wa_id=?', [$wa(9003)]);
+    t_ok($st(9003, 1) === 'cancelled:human_requested' && (int)$one('SELECT ai_paused FROM conversations WHERE contact_id=?', [$c3]) === 1 && (int)$one('SELECT COUNT(*) FROM conversations WHERE contact_id=? AND follow_up_at IS NOT NULL', [$c3]) === 1, 'asking for a person cancels follow-ups, pauses the AI and flags the chat for follow-up');
+
+    // 6) handover button (+ scope)
+    $hook('lead.created', $lead(9004));
+    $c4 = (int)$one('SELECT id FROM contacts WHERE wa_id=?', [$wa(9004)]);
+    $cv4 = (int)$one('SELECT id FROM conversations WHERE contact_id=?', [$c4]);
+    $show = $app->get('/contacts/view?id=' . $c4)['body'];
+    t_ok(str_contains($show, 'Automated follow-ups') && str_contains($show, 'Stop automation &amp; hand over') && str_contains($show, 'lead_hello_en') === false, 'the contact page shows the follow-up history and the hand-over button');
+    t_ok($ag->form('/integrations/eduportal/handover', ['contact_id' => $c4])['code'] === 403, 'an agent without assign permission cannot use hand-over');
+    $r = $app->form('/integrations/eduportal/handover', ['contact_id' => $c4]);
+    t_ok($r['code'] === 302 && $st(9004, 1) === 'cancelled:handover' && (int)$one('SELECT ai_paused FROM conversations WHERE id=?', [$cv4]) === 1 && (int)$one('SELECT assigned_agent_id FROM conversations WHERE id=?', [$cv4]) > 0, 'hand-over cancels the schedule, pauses the AI and assigns the chat to the person');
+
+    // 7) a human replied → no further automation
+    $hook('lead.created', $lead(9005));
+    $c5 = (int)$one('SELECT id FROM contacts WHERE wa_id=?', [$wa(9005)]); $cv5 = (int)$one('SELECT id FROM conversations WHERE contact_id=?', [$c5]);
+    $pdo->prepare("INSERT INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,status,sender_type) VALUES (?,?,?,'wamid.p8.agent','out','text','Hello from a person','sent','agent')")->execute([$cv5, $CH[1]['id'], $c5]);
+    $pdo->prepare("UPDATE lead_followups SET scheduled_at=NOW() WHERE external_id='9005' AND step=1")->execute(); $worker();
+    t_ok($st(9005, 1) === 'cancelled:human_took_over', 'once a person has written to the lead, a due follow-up is cancelled instead of sent');
+
+    // 8) due follow-up is sent only when still valid; overdue is skipped, never late-sent
+    $hook('lead.created', $lead(9006));
+    $pdo->prepare("UPDATE lead_followups SET scheduled_at=NOW() - INTERVAL 1 HOUR WHERE external_id='9006' AND step=1")->execute(); $logF = count($mockLog()); $worker();
+    $c6 = (int)$one('SELECT id FROM contacts WHERE wa_id=?', [$wa(9006)]);
+    $pdo->prepare("UPDATE messages SET created_at=NOW() - INTERVAL 13 HOUR WHERE contact_id=? AND sender_type='automation'")->execute([$c6]); $pdo->prepare("UPDATE lead_followups SET status='scheduled' WHERE external_id='9006' AND step=1")->execute(); $worker();
+    t_ok($st(9006, 1) === 'sent:' && ($fu(9006)[1]['template_name'] ?? '') === 'lead_followup_en', 'a due follow-up goes out once the minimum gap since the previous automated message has passed');
+    $hook('lead.created', $lead(9007));
+    $pdo->prepare("UPDATE lead_followups SET scheduled_at=NOW() - INTERVAL 22 HOUR WHERE external_id='9007' AND step=1")->execute(); $logO = count($mockLog()); $worker();
+    t_ok($st(9007, 1) === 'skipped:overdue' && count($sendsSince($logO)) === 0, 'a follow-up that is more than 20 hours late is skipped, not sent late');
+
+    // 9) template no longer approved → skipped
+    $pdo->prepare("UPDATE message_templates SET status='PAUSED' WHERE id=?")->execute([$tEn]);
+    $hook('lead.created', $lead(9008)); $logT = count($mockLog());
+    t_ok($st(9008, 0) === 'skipped:template_unavailable', 'a template that is no longer approved is never sent (step skipped)');
+    $pdo->prepare("UPDATE message_templates SET status='APPROVED' WHERE id=?")->execute([$tEn]);
+
+    // 10) waits: business hours, global AI switch
+    $setS('hours_days', '');
+    $hook('lead.created', $lead(9009)); $logW = count($mockLog());
+    t_ok($st(9009, 0) === 'scheduled:' && count($sendsSince($logW)) === 0, 'outside business hours the message waits (stays scheduled)');
+    $setS('hours_days', '1,2,3,4,5,6,7'); $setS('ai_auto_reply_enabled', '0'); $worker();
+    t_ok($st(9009, 0) === 'scheduled:' && count($sendsSince($logW)) === 0, 'while the global AI switch is off nothing is sent');
+    $setS('ai_auto_reply_enabled', '1'); $worker();
+    t_ok($st(9009, 0) === 'sent:' && count($sendsSince($logW)) === 1, 'it is sent once the conditions are met again');
+
+    // 11) lead handled elsewhere before it is sent
+    $setS('hours_days', '');
+    $hook('lead.created', $lead(9010));
+    $hook('lead.updated', $lead(9010, 0, 'contacted'));
+    $setS('hours_days', '1,2,3,4,5,6,7'); $worker();
+    t_ok($st(9010, 0) === 'cancelled:lead_status_contacted', 'if the lead moved on in EduPortal before it is sent, the message is cancelled');
+
+    // 12) language selection + disable/enable
+    $app->form('/integrations/eduportal/automation', $form(['lang' => 'ur']));
+    $hook('lead.created', $lead(9011));
+    t_ok(($fu(9011)[0]['template_name'] ?? '') === 'lead_hello_ur', 'the configured default language (Urdu) picks the Urdu template');
+    $app->form('/integrations/eduportal/automation', $form(['lang' => 'roman']));
+    $hook('lead.created', $lead(9012));
+    t_ok(($fu(9012)[0]['template_name'] ?? '') === 'lead_hello_rm', 'Roman Urdu picks the Roman Urdu template');
+    $app->form('/integrations/eduportal/automation', $form(['lang' => 'en']));
+    $setS('hours_days', '');
+    $hook('lead.created', $lead(9013)); $since1 = $S('lead_ai_since');
+    $app->form('/integrations/eduportal/automation', $form(['enabled' => '']));
+    t_ok($S('lead_ai_enabled') === '0' && $st(9013, 0) === 'cancelled:disabled', 'switching automation off cancels everything still scheduled');
+    $hook('lead.created', $lead(9014));
+    t_ok(!$fu(9014), 'while it is off new leads are not scheduled at all');
+    sleep(1);
+    $app->form('/integrations/eduportal/automation', $form());
+    t_ok((int)strtotime($S('lead_ai_since')) > (int)strtotime($since1), 'turning it back on moves the start time forward, so leads from the off period are never contacted');
+    $setS('hours_days', '1,2,3,4,5,6,7'); $worker();
+    t_ok($st(9013, 0) === 'cancelled:disabled' && $st(9014, 0) === ':', 'leads from before the restart stay untouched');
+
+    // history page + no secrets anywhere
+    $page = $app->get('/integrations/eduportal/automation')['body'];
+    t_ok(str_contains($page, 'Auto Person 9001') && str_contains($page, 'customer_replied') && !str_contains($page, $key) && !str_contains($page, $secret), 'the follow-up history is shown and the page holds no secret');
+    t_ok(!str_contains((string)$one("SELECT GROUP_CONCAT(details) FROM audit_logs WHERE action LIKE 'integration.eduportal.automation%'"), $key), 'the audit trail records the change without any secret');
+
+    foreach ($keepSettings as $k => $v) { if ($v === null || $v === false) $pdo->prepare('DELETE FROM settings WHERE skey=?')->execute([$k]); else $setS($k, (string)$v); }
+    $pdo->prepare('UPDATE whatsapp_channels SET automation_mode=? WHERE id=?')->execute([$mode0, $CH[1]['id']]);
+    $pdo->exec("UPDATE settings SET svalue='0' WHERE skey='lead_ai_enabled'");
+});
+$test(40, 'EduPortal dashboard and logs: status, lead / webhook / failure / AI numbers, filterable logs, no secrets or customer contact details', 'auto', function () use ($app, $appBase, $tmp, $mockBase, &$CH, $one, $all, $pdo, $makeAgent, $agentPass) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $secret = 'whsec_' . str_repeat('k', 40);
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $mockBase . '/eduportal/api/v1', 'api_key' => $key, 'webhook_secret' => $secret]);
+    $app->form('/integrations/eduportal/test');
+    $agent = $makeAgent('Dash Agent', 'agent40@acceptance.test', [$CH[1]['id']]);
+    $ag = new Client($appBase, 'agent40', $tmp); $ag->login('agent40@acceptance.test', $agentPass);
+    t_ok($ag->get('/integrations/eduportal/dashboard')['code'] === 403 && $ag->get('/integrations/eduportal/logs')['code'] === 403, 'agents cannot open the dashboard or the logs (403)');
+
+    $pdo->exec("DELETE FROM external_webhook_events"); $pdo->exec("DELETE FROM external_sync_failures");
+    $now = date('Y-m-d H:i:s');
+    $ev = $pdo->prepare("INSERT INTO external_webhook_events (source,event_id,event_type,resource_id,payload_json,status,attempts,next_attempt_at,result,error_message,received_at) VALUES ('eduportal',?,?,?,'{\"secret\":\"PAYLOAD-MUST-NOT-SHOW\"}',?,?,NOW(),?,?,?)");
+    $ev->execute(['evt_d40_000001', 'lead.created', '7001', 'processed', 1, 'Lead #7001: created', null, $now]);
+    $ev->execute(['evt_d40_000002', 'lead.updated', '7002', 'failed', 3, null, 'Could not reach 923001234567 / owner@example.com with Bearer abcdef123456789 and ' . $key, $now]);
+    $ev->execute(['evt_d40_000003', 'lead.created', '7003', 'pending', 0, null, null, $now]);
+    $pdo->prepare("INSERT INTO external_sync_failures (run_id,source,external_id,page,error,attempts,status,created_at,updated_at) VALUES (NULL,'eduportal','7002',2,?,1,'open',?,?)")
+        ->execute(['Invalid phone +92 300 1234567 for jane.doe@example.org', $now, $now]);
+    $pdo->prepare("INSERT INTO api_logs (direction,method,endpoint,http_status,duration_ms,response_summary) VALUES ('out','GET','eduportal GET /leads',500,120,?)")->execute(['Server error for 03001234567']);
+    $pdo->prepare("INSERT INTO api_logs (direction,method,endpoint,http_status,duration_ms,response_summary) VALUES ('out','GET','eduportal GET /leads',200,80,'ok')")->execute();
+
+    $num = fn(string $html, string $label) => preg_match('/stat-num">(\d+)<\/div>\s*<div class="stat-label">' . preg_quote($label, '/') . '</', $html, $m) ? (int)$m[1] : -1;
+    $r = $app->get('/integrations/eduportal/dashboard'); $p = $r['body'];
+    $leads = (int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal'"); $today = (int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal' AND first_imported_at>=CURDATE()");
+");
+    t_ok($r['code'] === 200 && $num($p, 'Imported leads') === $leads && $num($p, 'New leads today') === $today && $leads >= 0, 'the dashboard shows the number of imported leads and the leads imported today (matches the database)');
+    t_ok($num($p, 'Webhook events received') === 3 && $num($p, 'Webhook failures') === 1 && $num($p, 'Failed imports (open)') === 1, 'it shows webhook events received (3), webhook failures (1) and open failed imports (1)');
+    t_ok(str_contains($p, 'Connected') && str_contains($p, 'Last successful synchronization') && str_contains($p, 'Updated leads today') && str_contains($p, 'AI automation'), 'it shows the connection status, the last synchronization, updated leads and the AI automation status');
+    t_ok(str_contains($p, 'AI automation') && str_contains($p, 'Recent problems'), 'the AI automation card reflects the automation state and recent problems are listed');
+    t_ok(!str_contains($p, $key) && !str_contains($p, $secret) && !str_contains($p, 'PAYLOAD-MUST-NOT-SHOW'), 'the dashboard shows no credential and no raw payload');
+
+    $L = $app->get('/integrations/eduportal/logs')['body'];
+    t_ok(str_contains($L, 'lead.updated') && str_contains($L, 'Lead #7002') && str_contains($L, 'GET eduportal GET /leads') !== false, 'the log lists webhook events, import failures and API calls together');
+    t_ok(!str_contains($L, '923001234567') && !str_contains($L, 'owner@example.com') && !str_contains($L, 'jane.doe@example.org') && !str_contains($L, '1234567') && !str_contains($L, $key) && !str_contains($L, 'abcdef123456789') && str_contains($L, '[email]') && str_contains($L, '[phone'), 'phone numbers, e-mail addresses and keys are masked or removed in the log view');
+    $E = $app->get('/integrations/eduportal/logs?result=errors')['body'];
+    t_ok(str_contains($E, 'lead.updated') && !str_contains($E, 'Lead #7001') && !str_contains($E, 'lead.created'), 'the errors-only filter keeps only failures');
+    $W = $app->get('/integrations/eduportal/logs?kind=webhook')['body'];
+    t_ok(str_contains($W, 'lead.created') && !str_contains($W, 'Lead #7002 (page'), 'the type filter narrows the log to webhook events');
+    $bad = $app->get('/integrations/eduportal/logs?kind=' . rawurlencode("x' OR 1=1") . '&page=-5&result=zzz');
+    t_ok($bad['code'] === 200, 'unknown filter values are ignored');
+
+    t_ok(str_contains($app->get('/integrations/eduportal')['body'], '/integrations/eduportal/dashboard'), 'the integration page links to the dashboard');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

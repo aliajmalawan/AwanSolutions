@@ -9,6 +9,7 @@ if ($file !== false && str_starts_with($file, $public) && is_file($file) && !str
     header('Content-Type: ' . ($types[$ext] ?? 'application/octet-stream')); readfile($file); return true;
 }
 if (preg_match('#^/webhooks/whatsapp\.php#', $path)) { $_SERVER['SCRIPT_NAME'] = '/webhooks/whatsapp.php'; require $public . '/webhooks/whatsapp.php'; return true; }
+if (preg_match('#^/api/webhooks/eduportal\.php#', $path)) { $_SERVER['SCRIPT_NAME'] = '/api/webhooks/eduportal.php'; require $public . '/api/webhooks/eduportal.php'; return true; }
 $_SERVER['SCRIPT_NAME'] = '/index.php';
 require $public . '/index.php';
 return true;

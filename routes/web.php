@@ -1,6 +1,6 @@
 <?php
 use App\Controllers\{AuthController, DashboardController, ChatController, N8nController, ContactController, ChannelController, AgentController, TemplateController,
-    ReportController, AutomationController, LogController, SystemController, ApiController};
+    ReportController, AutomationController, LogController, SystemController, ApiController, IntegrationController};
 use App\Middleware\{AuthMiddleware, PermissionMiddleware};
 
 $auth = [AuthMiddleware::class];
@@ -60,6 +60,23 @@ return [
     ['POST', '/automation/rules',        [AutomationController::class, 'ruleStore'],  $perm('automation.manage')],
     ['POST', '/automation/rules/toggle', [AutomationController::class, 'ruleToggle'], $perm('automation.manage')],
     ['POST', '/automation/rules/delete', [AutomationController::class, 'ruleDelete'], $perm('automation.manage')],
+
+    // integrations (EduPortal): credentials are write-only; every action needs the credentials permission
+    ['GET',  '/integrations/eduportal',            [IntegrationController::class, 'eduportal'],           $perm('credentials.manage')],
+    ['POST', '/integrations/eduportal',            [IntegrationController::class, 'eduportalSave'],       $perm('credentials.manage')],
+    ['POST', '/integrations/eduportal/test',       [IntegrationController::class, 'eduportalTest'],       $perm('credentials.manage')],
+    ['POST', '/integrations/eduportal/sync',       [IntegrationController::class, 'eduportalSync'],       $perm('credentials.manage')],
+    ['GET',  '/integrations/eduportal/import/status', [IntegrationController::class, 'importStatus'],     $perm('credentials.manage')],
+    ['POST', '/integrations/eduportal/import/start',  [IntegrationController::class, 'importStart'],      $perm('credentials.manage')],
+    ['POST', '/integrations/eduportal/import/step',   [IntegrationController::class, 'importStep'],       $perm('credentials.manage')],
+    ['POST', '/integrations/eduportal/webhook/retry', [IntegrationController::class, 'webhookRetry'],  $perm('credentials.manage')],
+    ['POST', '/integrations/eduportal/lead',       [IntegrationController::class, 'eduportalLead'],       $perm('credentials.manage')],
+    ['GET',  '/integrations/eduportal/dashboard',  [IntegrationController::class, 'dashboard'],           $perm('credentials.manage')],
+    ['GET',  '/integrations/eduportal/logs',       [IntegrationController::class, 'logs'],                $perm('credentials.manage')],
+    ['GET',  '/integrations/eduportal/automation', [IntegrationController::class, 'automation'],     $perm('automation.manage')],
+    ['POST', '/integrations/eduportal/automation', [IntegrationController::class, 'automationSave'], $perm('automation.manage')],
+    ['POST', '/integrations/eduportal/handover',   [IntegrationController::class, 'handover'],         $perm('conversations.assign')],
+    ['POST', '/integrations/eduportal/disconnect', [IntegrationController::class, 'eduportalDisconnect'], $perm('credentials.manage')],
 
     // logs + system
     ['GET',  '/logs/api',            [LogController::class, 'api'],            $perm('logs.view')],

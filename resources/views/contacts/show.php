@@ -39,6 +39,29 @@ $labels = ['open' => 'Open', 'pending' => 'Pending', 'closed' => 'Resolved'];
         <div class="d-flex justify-content-between"><span class="text-muted">Total conversations</span><span><?= count($convs) ?></span></div>
         <div class="d-flex justify-content-between"><span class="text-muted">Messages</span><span><?= $msgs ?></span></div>
       </div></div>
+      <?php foreach ($external ?? [] as $x): ?>
+      <div class="card mt-3"><div class="card-body small">
+        <div class="fw-semibold mb-1"><i class="fa-solid fa-link text-muted"></i> Imported lead</div>
+        <div class="d-flex justify-content-between"><span class="text-muted">System</span><span><?= e($x['integration_name'] ?: ucfirst($x['source'])) ?> (<?= e($x['source']) ?>)</span></div>
+        <div class="d-flex justify-content-between"><span class="text-muted">Lead ID</span><span>#<?= e($x['external_id']) ?></span></div>
+        <div class="d-flex justify-content-between"><span class="text-muted">Lead status</span><span><?= e($x['lead_status'] ?: '—') ?><?= $x['archived'] ? ' (archived)' : '' ?></span></div>
+        <div class="d-flex justify-content-between"><span class="text-muted">Last synced</span><span><?= $x['last_synced_at'] ? e(fmt_datetime($x['last_synced_at'])) : '—' ?></span></div>
+      </div></div>
+      <?php endforeach; ?>
+      <?php if (!empty($followups) || !empty($optedOut)): $pending = count(array_filter($followups, fn($f) => in_array($f['status'], ['scheduled', 'sending'], true))); ?>
+      <div class="card mt-3"><div class="card-body small">
+        <div class="fw-semibold mb-1"><i class="fa-solid fa-robot text-muted"></i> Automated follow-ups</div>
+        <?php if (!empty($optedOut)): ?><div class="text-danger mb-1">Customer opted out — no automated messages.</div><?php endif; ?>
+        <?php foreach ($followups as $f): ?>
+          <div class="d-flex justify-content-between"><span>Step <?= (int)$f['step'] ?> · <?= e(fmt_datetime($f['scheduled_at'])) ?></span><span><?= e($f['status']) ?><?= $f['reason'] ? ' (' . e($f['reason']) . ')' : '' ?></span></div>
+        <?php endforeach; ?>
+        <?php if (can('conversations.assign')): ?>
+        <form method="post" action="<?= url('/integrations/eduportal/handover') ?>" class="mt-2" data-confirm="Cancel pending follow-ups, pause the AI and take this conversation?" data-confirm-title="Hand over" data-confirm-ok="Take over"><?= csrf_field() ?>
+          <input type="hidden" name="contact_id" value="<?= (int)$c['id'] ?>">
+          <button class="btn btn-sm btn-outline-primary w-100"><i class="fa-solid fa-hand"></i> Stop automation &amp; hand over</button></form>
+        <?php endif; ?>
+      </div></div>
+      <?php endif; ?>
     </div>
     <div class="col-lg-8">
       <div class="card"><div class="card-body">

@@ -321,6 +321,7 @@ function redact_secrets(string $s): string {
     }
     $s = preg_replace('/(access_token|client_secret|app_secret|verify_token|password|authorization)(["\']?\s*[=:]\s*["\']?)(Bearer\s+)?[^\s"\'&,}]+/i', '$1$2[redacted]', $s) ?? $s;
     $s = preg_replace('/Bearer\s+[A-Za-z0-9._\-~+\/]+=*/i', 'Bearer [redacted]', $s) ?? $s;
+    $s = preg_replace('/\bep_[a-z]+_[A-Za-z0-9]{6,16}_[A-Za-z0-9]{16,}\b/', '[redacted]', $s) ?? $s; // EduPortal API keys
     return preg_replace('/\bEA[A-Za-z0-9]{40,}\b/', '[redacted]', $s) ?? $s; // Meta access tokens
 }
 
@@ -413,4 +414,13 @@ function fmt_datetime($ts): string { return fmt_date($ts) . ' ' . fmt_time($ts);
 function ini_bytes(string $key): int {
     $v = trim((string)ini_get($key)); if ($v === '' || $v === '-1') return PHP_INT_MAX;
     $n = (int)$v; return match (strtolower(substr($v, -1))) { 'g' => $n << 30, 'm' => $n << 20, 'k' => $n << 10, default => $n };
+}
+
+/** Mask personal details in text that is logged or shown in diagnostics: e-mail addresses and phone-number-like digit runs (keeps the last 2 digits). */
+function mask_pii(string $s): string {
+    $s = preg_replace('/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/', '[email]', $s) ?? $s;
+    return preg_replace_callback('/\+?\d[\d\s().\-]{6,}\d/', function ($m) {
+        $d = preg_replace('/\D/', '', $m[0]);
+        return strlen($d) >= 8 ? '[phone …' . substr($d, -2) . ']' : $m[0];
+    }, $s) ?? $s;
 }

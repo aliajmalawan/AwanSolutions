@@ -1,0 +1,282 @@
+<?php
+namespace App\Controllers;
+
+use App\Models\{Channel, Setting, Template};
+use App\Services\{AuditService, EduPortalDashboardService, EduPortalImportService, EduPortalService, EduPortalWebhookService, LeadAutomationService, N8nService};
+
+/** Integrations → EduPortal. Credentials are write-only: the API key is accepted, stored encrypted, and never sent back to the browser. */
+class IntegrationController
+{
+    private const BACK = '/integrations/eduportal';
+
+    public function eduportal(): void
+    {
+        $logs = db()->query("SELECT created_at, method, endpoint, http_status, duration_ms, response_summary FROM api_logs WHERE endpoint LIKE 'eduportal%' ORDER BY id DESC LIMIT 12")->fetchAll();
+        view('integrations/eduportal', [
+            'title' => 'EduPortal integration', 'active' => 'integrations', 'logs' => $logs,
+            'c' => [
+                'name' => EduPortalService::name(), 'base_url' => Setting::get('eduportal_base_url'), 'has_key' => EduPortalService::hasKey(), 'key_hint' => EduPortalService::keyHint(),
+                'auto' => EduPortalService::autoSync(), 'status' => Setting::get('eduportal_status'), 'status_msg' => Setting::get('eduportal_status_msg'),
+                'checked_at' => Setting::get('eduportal_checked_at'), 'last_sync_at' => Setting::get('eduportal_last_sync_at'), 'last_sync_msg' => Setting::get('eduportal_last_sync_msg'),
+                'last_webhook_at' => Setting::get('eduportal_last_webhook_at'), 'configured' => EduPortalService::configured(), 'imported' => EduPortalService::importedCount(),
+                'cursor' => Setting::get('eduportal_sync_cursor'),
+            ],
+            'sync' => $this->syncState(), 'hook' => $this->hookState(),
+        ]);
+    }
+
+    // ---- Phase 9: dashboard + logs ----------------------------------------------------------------------------------------------
+    public function dashboard(): void
+    {
+        view('integrations/eduportal_dashboard', ['title' => 'EduPortal dashboard', 'active' => 'integrations', 'd' => EduPortalDashboardService::stats(),
+            'recent' => EduPortalDashboardService::logs('', true, 1, 8)]);
+    }
+
+    public function logs(): void
+    {
+        $kind = (string)input('kind'); if (!isset(EduPortalDashboardService::KINDS[$kind])) $kind = '';
+        $errors = (string)input('result') === 'errors';
+        $r = EduPortalDashboardService::logs($kind, $errors, max(1, (int)input('page')), 25);
+        view('integrations/eduportal_logs', ['title' => 'EduPortal logs', 'active' => 'integrations', 'rows' => $r['rows'], 'total' => $r['total'], 'pages' => $r['pages'], 'page' => $r['page'],
+            'f' => ['kind' => $kind, 'result' => $errors ? 'errors' : '']]);
+    }
+
+    // ---- Phase 8: AI agent automation for imported leads -----------------------------------------------------------------
+    public function automation(): void
+    {
+        $channels = array_values(array_filter(Channel::all(allowed_channel_ids()), fn($c) => $c['status'] === 'active'));
+        $cid = LeadAutomationService::channelId();
+        $templates = $cid ? Template::forChannel($cid) : [];
+        $chan = $cid ? Channel::find($cid) : null;
+        view('integrations/eduportal_ai', [
+            'title' => 'EduPortal AI automation', 'active' => 'integrations',
+            'channels' => $channels, 'templates' => $templates, 'steps' => LeadAutomationService::steps(),
+            'reason' => LeadAutomationService::inactiveReason(), 'ready' => LeadAutomationService::ready(),
+            'counts' => LeadAutomationService::counts(), 'history' => LeadAutomationService::history(30),
+            'channelMode' => $chan ? N8nService::channelMode($cid) : null,
+            's' => [
+                'enabled' => Setting::get('lead_ai_enabled', '0') === '1', 'consent' => Setting::get('lead_ai_consent', '0') === '1', 'channel' => $cid,
+                'max_age' => LeadAutomationService::maxAgeHours(), 'business_hours' => Setting::get('lead_ai_business_hours', '1') === '1', 'lang' => LeadAutomationService::defaultLang(),
+                'agent' => Setting::get('lead_ai_agent_eduportal'), 'kkey' => Setting::get('lead_ai_knowledge_key_eduportal'), 'ktext' => Setting::get('lead_ai_knowledge_text_eduportal'),
+                'optout' => Setting::get('lead_ai_optout_keywords'), 'handover' => Setting::get('lead_ai_handover_keywords'), 'since' => Setting::get('lead_ai_since'),
+            ],
+        ]);
+    }
+
+    public function automationSave(): void
+    {
+        $back = '/integrations/eduportal/automation';
+        $err = function (string $m) use ($back): never { flash('danger', $m); redirect($back); };
+        if (!LeadAutomationService::ready()) $err('Database migration 016 has not been applied yet.');
+        $wasOn = Setting::get('lead_ai_enabled', '0') === '1';
+        $oldCh = LeadAutomationService::channelId();
+        $enable = (bool)input('enabled');
+        $consent = (bool)input('consent');
+        $chId = (int)input('channel_id');
+        $maxAge = max(1, min(168, (int)input('max_age') ?: 24));
+        $lang = (string)input('lang');
+        if (!isset(LeadAutomationService::LANGS[$lang])) $lang = 'en';
+
+        $steps = []; $last = -1.0;
+        $rawSteps = $_POST['steps'] ?? [];
+        foreach (is_array($rawSteps) ? $rawSteps : [] as $r) {
+            if (!is_array($r) || trim((string)($r['delay'] ?? '')) === '' ) continue;
+            $delay = (float)$r['delay'];
+            if ($delay < 0 || $delay > 720) $err('Each delay must be between 0 and 720 hours.');
+            if ($delay <= $last) $err('Delays must increase from one step to the next.');
+            $vars = array_values(array_filter((array)($r['vars'] ?? []), fn($t) => is_string($t) && isset(LeadAutomationService::TOKENS[$t])));
+            $variants = [];
+            foreach (LeadAutomationService::LANGS as $k => $_) {
+                $tid = (int)($r['variants'][$k] ?? 0);
+                if ($tid < 1) continue;
+                $t = Template::find($tid);
+                if (!$t || (int)$t['channel_id'] !== $chId || $t['status'] !== 'APPROVED' || (int)$t['is_hidden'] === 1 || !Template::analyse($t['components_json'])['supported'])
+                    $err('Template #' . $tid . ' is not an approved, sendable template for the chosen number.');
+                if ((int)$t['param_count'] !== count($vars)) $err('Template “' . $t['name'] . '” expects ' . (int)$t['param_count'] . ' variable(s) but ' . count($vars) . ' selected.');
+                $variants[$k] = $tid;
+            }
+            if (!$variants) continue;
+            $steps[] = ['delay' => $delay, 'variants' => $variants, 'vars' => $vars];
+            $last = $delay;
+            if (count($steps) >= LeadAutomationService::MAX_STEPS) break;
+        }
+        $ch = $chId ? Channel::find($chId) : null;
+        if ($enable) {
+            if (!$consent) $err('Confirm that these customers opted in to WhatsApp messages before turning automation on.');
+            if (!$ch || $ch['status'] !== 'active') $err('Choose an active WhatsApp number.');
+            if (!$steps) $err('Add at least one follow-up step with an approved template.');
+        }
+        $clean = fn(string $k, int $max) => mb_substr(trim(preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', (string)input($k))), 0, $max);
+        $pairs = [
+            'lead_ai_enabled' => $enable ? '1' : '0', 'lead_ai_consent' => $consent ? '1' : '0', 'lead_ai_channel_id' => $chId ? (string)$chId : '',
+            'lead_ai_max_age_hours' => (string)$maxAge, 'lead_ai_business_hours' => input('business_hours') ? '1' : '0', 'lead_ai_default_lang' => $lang,
+            'lead_ai_schedule' => json_encode($steps, JSON_UNESCAPED_UNICODE),
+            'lead_ai_agent_eduportal' => preg_replace('/[^A-Za-z0-9_\-. ]/', '', $clean('agent', 60)),
+            'lead_ai_knowledge_key_eduportal' => preg_replace('/[^A-Za-z0-9_\-.]/', '', $clean('kkey', 60)),
+            'lead_ai_knowledge_text_eduportal' => $clean('ktext', 4000),
+            'lead_ai_optout_keywords' => $clean('optout', 1000), 'lead_ai_handover_keywords' => $clean('handover', 1000),
+        ];
+        if ($enable && (!$wasOn || Setting::get('lead_ai_since', '') === '')) $pairs['lead_ai_since'] = date('Y-m-d H:i:s'); // never reaches back to leads imported before this moment
+        Setting::set($pairs);
+        $cancelled = 0;
+        if (!$enable || $chId !== $oldCh) $cancelled = LeadAutomationService::cancelAll($enable ? 'channel_changed' : 'disabled');
+        AuditService::log('integration.eduportal.automation', 'settings', null, 'Lead automation ' . ($enable ? 'enabled' : 'disabled') . ', ' . count($steps) . ' step(s)' . ($cancelled ? ", $cancelled scheduled message(s) cancelled" : ''));
+        flash('success', 'Automation settings saved.' . ($cancelled ? " $cancelled scheduled follow-up(s) were cancelled." : ''));
+        redirect($back);
+    }
+
+    /** A person takes a lead over: cancels the schedule, pauses the AI, assigns the chat to them. */
+    public function handover(): void
+    {
+        $contactId = (int)input('contact_id');
+        $st = db()->prepare('SELECT COUNT(*) FROM conversations cv WHERE cv.contact_id=?' . conv_scope('cv')); $st->execute([$contactId]);
+        if (!$st->fetchColumn()) abort(403);
+        $conv = LeadAutomationService::handover($contactId, (int)auth_user()['id']);
+        AuditService::log('lead.handover', 'contact', $contactId, 'Automation stopped, handed to a person');
+        flash('success', 'Automation stopped. You now own this conversation.');
+        redirect($conv ? '/inbox?c=' . $conv : '/contacts/view?id=' . $contactId);
+    }
+    /** Webhook receiver card data (never the secret). Tolerates migration 015 not being applied yet. */
+    private function hookState(): array
+    {
+        $h = ['has_secret' => EduPortalWebhookService::hasSecret(), 'hint' => EduPortalWebhookService::secretHint(), 'url' => EduPortalWebhookService::receiverUrl(), 'last_at' => Setting::get('eduportal_last_webhook_at'),
+              'counts' => ['pending' => 0, 'failed' => 0, 'processed' => 0, 'total' => 0], 'recent' => [], 'ready' => true];
+        try { $h['counts'] = EduPortalWebhookService::counts(); $h['recent'] = EduPortalWebhookService::recent(8); } catch (\Throwable) { $h['ready'] = false; }
+        return $h;
+    }
+
+    public function eduportalSave(): void
+    {
+        $name = trim((string)input('name'));
+        if ($name === '' || mb_strlen($name) > 60) $this->fail('Integration name is required (max 60 characters).');
+        try { $url = EduPortalService::validateBaseUrl((string)input('base_url')); } catch (\InvalidArgumentException $e) { $this->fail($e->getMessage()); }
+        $key = trim((string)input('api_key'));
+        if ($key !== '' && !EduPortalService::validKeyFormat($key)) $this->fail('That does not look like an EduPortal API key (it starts with ep_live_ and has two parts). Copy it again from EduPortal → Integrations · API.');
+        if ($key === '' && !EduPortalService::hasKey()) $this->fail('Enter the API key.');
+        $secret = trim((string)input('webhook_secret'));
+        if ($secret !== '' && !EduPortalWebhookService::validSecret($secret)) $this->fail('The webhook signing secret must be 16–200 visible characters with no spaces. Copy it again from EduPortal → Webhooks.');
+
+        $changed = $url !== EduPortalService::baseUrl() || $key !== '';
+        $pairs = ['eduportal_name' => $name, 'eduportal_base_url' => $url, 'eduportal_auto_sync' => input('auto_sync') ? '1' : '0'];
+        if ($changed) $pairs += ['eduportal_status' => 'unknown', 'eduportal_status_msg' => 'Saved — press Test Connection.', 'eduportal_checked_at' => '', 'eduportal_sync_cursor' => ''];
+        Setting::set($pairs);
+        if ($key !== '') EduPortalService::storeKey($key);
+        if ($secret !== '') EduPortalWebhookService::storeSecret($secret);
+        AuditService::log('integration.eduportal.save', 'settings', null, 'EduPortal configuration saved' . ($key !== '' ? ' (API key replaced)' : '') . ($secret !== '' ? ' (webhook secret replaced)' : ''));   // never the key itself
+        flash('success', 'EduPortal configuration saved.' . ($changed ? ' Press Test Connection to verify it.' : ''));
+        redirect(self::BACK);
+    }
+
+    public function eduportalTest(): void
+    {
+        $this->throttle();
+        $url = trim((string)input('base_url')); $key = trim((string)input('api_key'));
+        if ($key !== '' || ($url !== '' && $url !== EduPortalService::baseUrl())) {
+            // the form has values that are not saved yet: test exactly those, persist nothing
+            if ($key !== '' && !EduPortalService::validKeyFormat($key)) $this->fail('That does not look like an EduPortal API key.');
+            try { $url = EduPortalService::validateBaseUrl($url !== '' ? $url : EduPortalService::baseUrl()); } catch (\InvalidArgumentException $e) { $this->fail($e->getMessage()); }
+            $r = EduPortalService::test($url, $key !== '' ? $key : null);   // a null key = the saved one
+            flash($r['ok'] ? 'success' : 'danger', ($r['ok'] ? 'Test passed (not saved yet): ' : 'Test failed: ') . $r['message']);
+        } else {
+            if (!EduPortalService::configured()) $this->fail('Save the Base URL and API key first.');
+            $r = EduPortalService::test();
+            flash($r['ok'] ? 'success' : 'danger', $r['ok'] ? $r['message'] : 'Connection failed: ' . $r['message']);
+        }
+        redirect(self::BACK);
+    }
+
+    public function eduportalSync(): void
+    {
+        $this->throttle();
+        if (!EduPortalService::configured()) $this->fail('Connect EduPortal first (save the Base URL and API key).');
+        $full = input('mode') === 'full';
+        $r = EduPortalService::syncLeads($full, (int)(auth_user()['id'] ?? 0) ?: null);
+        AuditService::log('integration.eduportal.sync', 'settings', null, ($full ? 'full: ' : 'incremental: ') . mb_substr($r['message'], 0, 300));
+        flash($r['ok'] ? 'success' : 'danger', $r['message']);
+        redirect(self::BACK);
+    }
+
+    /** Fetch one lead by its EduPortal id (GET /leads/{id}) and import it through the same duplicate-safe path as the full sync. */
+    public function eduportalLead(): void
+    {
+        $this->throttle();
+        $id = (int)preg_replace('/\D/', '', (string)input('lead_id'));
+        if ($id < 1) $this->fail('Enter the EduPortal lead ID (a number).');
+        $r = EduPortalService::importLead($id);
+        AuditService::log('integration.eduportal.lead', 'settings', null, "lead #$id: " . ($r['result'] ?? 'failed'));
+        flash($r['ok'] ? 'success' : 'warning', $r['message']);
+        redirect($r['contact_id'] && in_array($r['result'], ['created', 'linked', 'updated', 'unchanged'], true) ? '/contacts/view?id=' . (int)$r['contact_id'] : self::BACK);
+    }
+
+    /** Put failed webhook events back in the queue (after the cause was fixed). */
+    public function webhookRetry(): void
+    {
+        $this->throttle();
+        try { $n = EduPortalWebhookService::retryFailed(); } catch (\Throwable) { $this->fail('The webhook queue table is missing — run the pending migrations first.'); }
+        AuditService::log('integration.eduportal.webhook', 'settings', null, "requeued $n failed webhook event(s)");
+        flash('success', $n ? "$n failed event(s) are queued again; the background worker will process them within a minute." : 'There are no failed webhook events.');
+        redirect(self::BACK);
+    }
+
+    public function eduportalDisconnect(): void
+    {
+        EduPortalService::disconnect();
+        EduPortalWebhookService::clearSecret();
+        AuditService::log('integration.eduportal.disconnect', 'settings', null, 'EduPortal disconnected (API key deleted)');
+        flash('success', 'EduPortal disconnected. The saved API key was deleted; existing contacts were kept.');
+        redirect(self::BACK);
+    }
+
+    // ---- initial synchronization (JSON; the page drives it step by step, so no request is long) -------------------------------------
+    /** Everything the progress card needs: the import that can be continued (or the last one), history, and open failed records. */
+    private function syncState(): array
+    {
+        $cur = EduPortalImportService::unfinished('initial');
+        $hist = EduPortalImportService::history(10);
+        $last = $cur ? EduPortalImportService::view($cur) : (array_values(array_filter($hist, fn($h) => $h['mode'] === 'initial' && $h['status'] !== 'cancelled'))[0] ?? null);
+        return ['current' => $last, 'history' => $hist, 'failures' => EduPortalImportService::failures(20), 'open_failures' => EduPortalImportService::openFailureCount()];
+    }
+
+    public function importStatus(): void { json_out(['ok' => true] + $this->syncState()); }
+
+    /** Start (or continue) the initial import / a retry pass. restart=1 begins again from page 1. */
+    public function importStart(): void
+    {
+        $this->jsonThrottle('start', 20);
+        if (!EduPortalService::configured()) json_out(['ok' => false, 'error' => 'Connect EduPortal first (save the Base URL and API key).'], 422);
+        $mode = input('mode') === 'retry' ? 'retry' : 'initial';
+        if ($mode === 'retry' && EduPortalImportService::openFailureCount() === 0) json_out(['ok' => false, 'error' => 'There are no failed records to retry.'], 422);
+        $restart = (bool)input('restart');
+        $run = EduPortalImportService::start((int)(auth_user()['id'] ?? 0) ?: null, $mode, $restart);
+        AuditService::log('integration.eduportal.import', 'settings', null, ($mode === 'retry' ? 'retry failed records' : ($restart ? 'initial import restarted' : 'initial import started/resumed')) . " (run #{$run['id']})");
+        json_out(['ok' => true, 'run' => EduPortalImportService::view($run)]);
+    }
+
+    /** Do one slice of work (about 15 s) on a run; the browser calls this until `done`. */
+    public function importStep(): void
+    {
+        $this->jsonThrottle('step', 240);
+        $id = (int)input('run_id');
+        if ($id < 1) json_out(['ok' => false, 'error' => 'Missing import run.'], 422);
+        $budget = EduPortalImportService::STEP_BUDGET;
+        if (env('APP_ENV') === 'testing' && input('budget') !== null && input('budget') !== '') $budget = max(0, min(60, (int)input('budget')));   // tests only
+        $r = EduPortalImportService::step($id, $budget);
+        if (empty($r['ok']) && isset($r['error'])) json_out($r, 422);
+        if (!empty($r['done']) && $r['status'] === 'completed') AuditService::log('integration.eduportal.import', 'settings', null, "run #$id completed: {$r['fetched']} fetched, {$r['imported']} imported, {$r['updated']} updated, {$r['failed']} failed");
+        json_out(['ok' => true, 'run' => $r] + $this->syncState());
+    }
+
+    private function jsonThrottle(string $bucket, int $max): void
+    {
+        $wait = 0;
+        if (!rate_limit("edu-import-$bucket:" . (auth_user()['id'] ?? 0), $max, 60, $wait)) json_out(['ok' => false, 'error' => "Too many requests — wait $wait seconds."], 429);
+    }
+
+    private function throttle(): void
+    {
+        $wait = 0;
+        if (!rate_limit('edu-act:' . (auth_user()['id'] ?? 0), 15, 60, $wait)) { flash('warning', "Please wait $wait seconds before trying again."); redirect(self::BACK); }
+    }
+
+    private function fail(string $msg): never { flash('danger', $msg); redirect(self::BACK); }
+}

@@ -19,6 +19,7 @@ class ChatController
             'me' => auth_user(),
             'openId' => (int)input('c', 0),
             'activeChannel' => active_channel_id(),
+            'sources' => \App\Services\LeadImportService::sourcesInUse(), 'source' => \App\Services\LeadImportService::cleanSource(input('source', '')),
             'caps' => [ // drives which controls the inbox shows; the server re-checks every action
                 'reply' => can('conversations.reply'), 'attach' => can('conversations.attach'), 'note' => can('conversations.note'),
                 'resolve' => can('conversations.resolve'), 'assign' => can('conversations.assign'),
@@ -31,7 +32,7 @@ class ChatController
     public function conversations(): void
     {
         json_out(['ok' => true, 'items' => Conversation::list([
-            'filter' => input('filter', 'open'), 'channel_id' => (int)input('channel_id', 0), 'q' => input('q', ''),
+            'filter' => input('filter', 'open'), 'channel_id' => (int)input('channel_id', 0), 'q' => input('q', ''), 'source' => input('source', ''),
         ]), 'unread' => Conversation::totalUnread(), 'counts' => Conversation::counts((int)input('channel_id', 0))]);
     }
 

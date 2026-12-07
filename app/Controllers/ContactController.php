@@ -2,7 +2,7 @@
 namespace App\Controllers;
 
 use App\Models\Channel;
-use App\Services\{AuditService, ConversationService};
+use App\Services\{AuditService, ConversationService, LeadImportService};
 
 /**
  * One contact per WhatsApp ID (contacts.wa_id is unique). The same customer writing to two of our numbers is
@@ -27,6 +27,8 @@ class ContactController
             // restricted users (and the channel filter) only list contacts that have a visible conversation
             $where[] = 'EXISTS (SELECT 1 FROM conversations cv WHERE cv.contact_id=ct.id' . $scope . ')';
         }
+        $source = LeadImportService::cleanSource(input('source', ''));
+        if ($source !== '') $where[] = LeadImportService::sourceCondition('ct.id', $source);
         if ($q !== '') {
             $where[] = '(ct.name LIKE ? OR ct.wa_id LIKE ? OR ct.phone_number LIKE ? OR ct.email LIKE ?)';
             $like = '%' . addcslashes($q, '%_\\') . '%';
@@ -40,7 +42,7 @@ class ContactController
 
         $sort = input('sort', 'recent');
         $order = match ($sort) { 'name' => 'ct.name IS NULL, ct.name, ct.id', 'new' => 'ct.created_at DESC, ct.id DESC', default => 'last_interaction IS NULL, last_interaction DESC, ct.id DESC' };
-        $st = db()->prepare("SELECT ct.*,
+        $st = db()->prepare("SELECT ct.*, " . LeadImportService::sourceExpr('ct.id') . " AS lead_source,
                 (SELECT COUNT(*) FROM conversations cv WHERE cv.contact_id=ct.id$scope) AS conv_count,
                 (SELECT MAX(cv.last_message_at) FROM conversations cv WHERE cv.contact_id=ct.id$scope) AS last_interaction
             FROM contacts ct$w ORDER BY $order LIMIT " . self::PER_PAGE . ' OFFSET ' . (($page - 1) * self::PER_PAGE));
@@ -56,7 +58,7 @@ class ContactController
 
         view('contacts/index', [
             'title' => 'Contacts', 'active' => 'contacts', 'contacts' => $contacts, 'convs' => $convs, 'q' => $q, 'sort' => $sort,
-            'channelId' => $channelId, 'page' => $page, 'pages' => max(1, (int)ceil($total / self::PER_PAGE)), 'total' => $total,
+            'channelId' => $channelId, 'source' => $source, 'sources' => LeadImportService::sourcesInUse(), 'page' => $page, 'pages' => max(1, (int)ceil($total / self::PER_PAGE)), 'total' => $total,
             'channels' => Channel::all($allowed),
         ]);
     }
@@ -81,8 +83,11 @@ class ContactController
 
         $allowed = allowed_channel_ids();
         $have = array_column($convs, 'channel_id');
+        $ext = db()->prepare('SELECT source, external_id, integration_name, lead_status, archived, first_imported_at, last_synced_at FROM external_leads WHERE contact_id=? ORDER BY id');
+        $ext->execute([$id]);
         view('contacts/show', [
-            'title' => $contact['name'] ?: '+' . $contact['wa_id'], 'active' => 'contacts', 'c' => $contact, 'convs' => $convs,
+            'title' => $contact['name'] ?: '+' . $contact['wa_id'], 'active' => 'contacts', 'c' => $contact, 'convs' => $convs, 'external' => $ext->fetchAll(), 'followups' => \App\Services\LeadAutomationService::history(20, $id),
+            'optedOut' => \App\Services\LeadAutomationService::ready() && \App\Services\LeadAutomationService::optedOut($id),
             // numbers this customer has not been contacted on yet
             'otherChannels' => array_values(array_filter(Channel::all($allowed), fn($ch) => $ch['status'] === 'active' && !in_array($ch['id'], $have))),
         ]);

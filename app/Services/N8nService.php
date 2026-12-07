@@ -137,7 +137,7 @@ class N8nService
     /** Fields shared by every message event. */
     private static function messageBody(array $r): array
     {
-        return [
+        $body = [
             'conversation_id' => (int)$r['conversation_id'],
             'contact_id' => (int)$r['contact_id'],
             'channel_id' => (int)$r['channel_id'],
@@ -152,6 +152,9 @@ class N8nService
                 'timestamp' => date('c', strtotime((string)$r['timestamp'])),
             ],
         ];
+        // imported lead? tell the AI which agent profile / product knowledge / language applies (additive field; absent for ordinary contacts)
+        try { if ($lead = LeadAutomationService::contextFor((int)$r['contact_id'])) $body['lead'] = $lead; } catch (\Throwable $e) { log_error('lead context failed: ' . $e->getMessage()); }
+        return $body;
     }
 
     private const MSG_SQL = 'SELECT m.id, m.conversation_id, m.contact_id, m.channel_id, m.wamid, m.direction, m.message_type, m.message_body, m.timestamp, m.sender_type, m.sent_by_user_id,

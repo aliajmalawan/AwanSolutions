@@ -43,3 +43,4 @@ $pdo->exec("DELETE FROM login_attempts WHERE created_at < NOW() - INTERVAL 7 DAY
 // Stored webhook payloads contain customer data: keep processed ones for the log-retention period only.
 $n = App\Services\WebhookService::purge($keep);
 echo "purged $n webhook event(s)" . PHP_EOL;
+try { $n = App\Services\EduPortalWebhookService::purge($keep); echo "purged $n EduPortal webhook event(s)" . PHP_EOL; } catch (Throwable $e) { echo 'EduPortal webhook purge skipped: ' . $e->getMessage() . PHP_EOL; }

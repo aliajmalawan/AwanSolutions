@@ -594,3 +594,19 @@ a.stat-link:hover .stat-card { box-shadow:var(--shadow-md); transform:translateY
 /* modals whose header/body/footer sit inside a <form>: keep Bootstrap's scrolling body + always-visible footer */
 .modal-dialog-scrollable .modal-content > form { display:flex; flex-direction:column; min-height:0; max-height:100%; overflow:hidden; }
 .modal-dialog-scrollable .modal-content > form .modal-body { overflow-y:auto; }
+
+/* Integrations / EduPortal status list */
+.edu-status { display:grid; grid-template-columns:minmax(110px,150px) 1fr; gap:.75rem 1rem; }
+.edu-status dt { color:var(--muted,#6b7a90); font-weight:600; font-size:.82rem; padding-top:.15rem; }
+.edu-status dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+@media (max-width:575.98px){ .edu-status { grid-template-columns:1fr; gap:.15rem; } .edu-status dd { margin-bottom:.6rem; } }
+.edi-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:.5rem; }
+.edi-grid > div { background:var(--bs-tertiary-bg,#f4f6fa); border-radius:.5rem; padding:.45rem .6rem; text-align:center; min-width:0; }
+.edi-grid b { display:block; font-size:1.15rem; line-height:1.2; }
+.edi-grid span { font-size:.72rem; color:var(--muted,#6b7a90); }
+@media (max-width:575.98px){ .edi-grid { grid-template-columns:repeat(3,1fr); } }
+.edi-hist td, .edi-hist th { white-space:nowrap; }
+.edi-grid > div { padding:.45rem .25rem; }
+.edi-grid span { font-size:.68rem; }
+.edi-hist td, .edi-hist th { padding:.35rem .4rem; }
+.edi-hist th { font-size:.66rem; letter-spacing:0; }

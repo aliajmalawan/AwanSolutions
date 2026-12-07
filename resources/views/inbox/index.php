@@ -2,7 +2,7 @@
 /** @var array $channels @var array $me @var int $openId */
 view('layout/header', compact('title', 'active', 'fullHeight'));
 ?>
-<div class="inbox" id="inbox" data-open="<?= (int)$openId ?>" data-filter="<?= e(input('filter', 'all')) ?>" data-channel="<?= (int)$activeChannel ?>" data-me="<?= (int)$me['id'] ?>" <?php foreach ($caps as $k => $v): ?> data-<?= $k ?>="<?= $v ? 1 : 0 ?>"<?php endforeach; ?>>
+<div class="inbox" id="inbox" data-open="<?= (int)$openId ?>" data-filter="<?= e(input('filter', 'all')) ?>" data-channel="<?= (int)$activeChannel ?>" data-source="<?= e($source) ?>" data-me="<?= (int)$me['id'] ?>" <?php foreach ($caps as $k => $v): ?> data-<?= $k ?>="<?= $v ? 1 : 0 ?>"<?php endforeach; ?>>
   <!-- LEFT: filters, numbers, search -->
   <aside class="inbox-nav d-none d-xl-flex" aria-label="Filters">
     <div class="input-group input-group-sm mb-3">
@@ -19,6 +19,14 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
       <button data-f="followup"><i class="fa-solid fa-flag"></i><span>Follow-up</span><b data-cnt="followup"></b></button>
       <button data-f="closed"><i class="fa-solid fa-circle-check"></i><span>Resolved</span><b data-cnt="closed"></b></button>
     </div>
+    <?php if ($sources): ?>
+    <div class="nav-title mt-3">Lead source</div>
+    <div id="srcList" class="nav-filters">
+      <button data-src=""><i class="fa-solid fa-layer-group"></i><span>All sources</span></button>
+      <?php foreach ($sources as $k => $n): ?><button data-src="<?= e($k) ?>" title="<?= (int)$n ?> imported lead(s)"><i class="fa-solid fa-cloud-arrow-down"></i><span><?= e(\App\Services\LeadImportService::label($k)) ?></span></button><?php endforeach; ?>
+      <button data-src="direct"><i class="fa-brands fa-whatsapp"></i><span>Direct (WhatsApp)</span></button>
+    </div>
+    <?php endif; ?>
     <div class="nav-title mt-3">WhatsApp numbers</div>
     <div id="chanList" class="nav-filters">
       <button data-ch="0"><i class="fa-brands fa-whatsapp"></i><span>All numbers</span></button>
@@ -44,6 +52,11 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
           <option value="0">All numbers</option>
           <?php foreach ($channels as $c): ?><option value="<?= (int)$c['id'] ?>"><?= e($c['name']) ?></option><?php endforeach; ?>
         </select>
+        <?php if ($sources): ?><select id="sourceSel" class="form-select form-select-sm" aria-label="Lead source">
+          <option value="">All sources</option>
+          <?php foreach ($sources as $k => $n): ?><option value="<?= e($k) ?>"><?= e(\App\Services\LeadImportService::label($k)) ?></option><?php endforeach; ?>
+          <option value="direct">Direct (WhatsApp)</option>
+        </select><?php endif; ?>
       </div>
     </div>
     <div class="list-title d-none d-xl-flex"><span id="listTitle">All conversations</span><span class="text-muted small" id="listCount"></span></div>
@@ -59,7 +72,7 @@ view('layout/header', compact('title', 'active', 'fullHeight'));
           <div class="avatar" id="hAvatar"></div>
           <div class="ch-title">
             <div class="text-truncate" id="hName"></div>
-            <div class="ch-meta"><span id="hPhone"></span><span class="chip" id="hChannel"></span><span id="hChannelPhone"></span><span id="hWindow"></span></div>
+            <div class="ch-meta"><span id="hPhone"></span><span class="chip" id="hChannel"></span><span id="hChannelPhone"></span><span id="hWindow"></span><span class="badge text-bg-info d-none" id="hSource"></span></div>
           </div>
           <div class="ch-actions">
             <button class="btn btn-sm btn-outline-primary d-none" id="aiBtn"><i class="fa-solid fa-robot"></i> <span id="aiTxt"></span></button>

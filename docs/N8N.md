@@ -99,3 +99,7 @@ token to the n8n WhatsApp credential (`PATCH /credentials/{id}`; if your n8n ver
 Safeguards: every workflow is backed up to `storage/n8n-backups/` first; a workflow that is **active and has an enabled WhatsApp Trigger** is refused
 (saving it would make n8n re-register itself as the Meta callback); n8n rejecting a change leaves it untouched; the sync is audit-logged without secrets.
 Requires the `credentials.manage` permission.
+
+## Additive `lead` field (EduPortal leads)
+
+For contacts that were imported as an EduPortal lead, the `message.received` body also contains `lead`: `{source, source_label, external_lead_id, lead_status, agent_profile, knowledge_key, knowledge, language, languages, details, automation}`. It is omitted for every other contact, so existing workflows are unaffected. See docs/EDUPORTAL.md (Phase 8).

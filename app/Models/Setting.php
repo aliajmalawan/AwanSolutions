@@ -39,6 +39,17 @@ class Setting
         'auto_followup_hours' => '0',  // 0 = off; otherwise flag chats whose customer has waited this long without a human reply
         'auto_assign_enabled' => '0',  // round-robin to online agents
         'agent_see_unassigned' => '0', // agents may also see unassigned chats on their numbers
+        // EduPortal integration (Integrations → EduPortal). The API key is stored ONLY encrypted (EncryptionService) and is never rendered or logged.
+        'eduportal_name' => 'EduPortal', 'eduportal_base_url' => '', 'eduportal_key_enc' => '', 'eduportal_key_hint' => '',
+        'eduportal_auto_sync' => '0', 'eduportal_status' => 'disconnected', 'eduportal_status_msg' => '', 'eduportal_checked_at' => '',
+        'eduportal_last_sync_at' => '', 'eduportal_last_sync_msg' => '', 'eduportal_sync_cursor' => '', 'eduportal_last_webhook_at' => '',
+        // AI lead automation (Integrations → EduPortal → AI lead automation). Everything is OFF until an admin confirms consent and switches it on.
+        'lead_ai_enabled' => '0', 'lead_ai_since' => '', 'lead_ai_consent' => '0', 'lead_ai_channel_id' => '', 'lead_ai_max_age_hours' => '24', 'lead_ai_business_hours' => '1',
+        'lead_ai_default_lang' => 'en', 'lead_ai_schedule' => '[]', 'lead_ai_agent_eduportal' => '', 'lead_ai_knowledge_key_eduportal' => '', 'lead_ai_knowledge_text_eduportal' => '',
+        'lead_ai_optout_keywords' => 'stop,stop all,unsubscribe,opt out,optout,cancel,band karo,mat bhejo,message band karo,روکیں,بند کریں',
+        'lead_ai_handover_keywords' => 'human,agent,representative,real person,talk to someone,call me,insaan,baat karni hai,بات کرنی ہے,انسان',
+        'lead_ai_scan_msg_id' => '',
+        'eduportal_webhook_secret_enc' => '', 'eduportal_webhook_secret_hint' => '',   // webhook signing secret: encrypted, write-only
     ];
 
     private static function load(): array

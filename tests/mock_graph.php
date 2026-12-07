@@ -44,7 +44,69 @@ if (($seg[0] ?? '') === '__control') {
         state_update($stateDir, function (&$s) use ($json) { $s['media'][$json['id']] = ['pnid' => $json['pnid'], 'mime' => $json['mime'], 'size' => strlen(base64_decode($json['b64'])), 'sha256' => hash('sha256', base64_decode($json['b64']))]; });
         reply(200, ['ok' => true]);
     }
+    if ($act === 'edu_leads') { file_put_contents($stateDir . '/edu_leads.json', json_encode($json)); @unlink($stateDir . '/edu_log.jsonl'); @unlink($stateDir . '/edu_idem.json'); @unlink($stateDir . '/edu_mode.json'); reply(200, ['ok' => true]); }
+    if ($act === 'edu_mode') { file_put_contents($stateDir . '/edu_mode.json', json_encode($json)); reply(200, ['ok' => true]); }
+    if ($act === 'edu_log') { reply(200, is_file($stateDir . '/edu_log.jsonl') ? array_map('json_decode', array_filter(explode("
+", file_get_contents($stateDir . '/edu_log.jsonl')))) : []); }
     reply(404, ['error' => 'unknown control action']);
+}
+
+// ---- EduPortal REST API double (the real API's envelope, headers and error codes: /health /me /leads …) --------------------------------------
+if (($seg[0] ?? '') === 'eduportal') {
+    $mf = $stateDir . '/edu_mode.json';
+    $takeMode = function (string $k) use ($mf) {      // consume one "fail the next N requests" token, atomically
+        if (!is_file($mf)) return false;
+        $fh = fopen($mf, 'c+'); flock($fh, LOCK_EX);
+        $m = json_decode(stream_get_contents($fh) ?: '{}', true) ?: []; $hit = ($m[$k] ?? 0) > 0;
+        if ($hit) { $m[$k]--; ftruncate($fh, 0); rewind($fh); fwrite($fh, json_encode($m)); }
+        flock($fh, LOCK_UN); fclose($fh); return $hit;
+    };
+    $mode = is_file($mf) ? (json_decode(file_get_contents($mf), true) ?: []) : [];
+    header('X-RateLimit-Limit: 120'); header('X-RateLimit-Remaining: ' . (int)($mode['remaining'] ?? 100)); header('X-RateLimit-Reset: ' . (time() + (int)($mode['reset_in'] ?? 30)));
+    $rid = 'req_' . bin2hex(random_bytes(6));
+    $ok = fn($code, $data, $meta = []) => reply($code, ['success' => true, 'message' => 'Data retrieved successfully', 'data' => $data, 'meta' => $meta + ['request_id' => $rid, 'api_version' => 'v1']]);
+    $err = fn($code, $ec, $msg, $extra = []) => reply($code, ['success' => false, 'message' => $msg, 'error_code' => $ec, 'request_id' => $rid] + $extra);
+    $goodKey = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $given = preg_match('/^Bearer (.+)$/', $_SERVER['HTTP_AUTHORIZATION'] ?? '', $mm) ? $mm[1] : '';
+    $ep = $seg[3] ?? '';
+    file_put_contents($stateDir . '/edu_log.jsonl', json_encode(['method' => $method, 'path' => $path, 'query' => $_SERVER['QUERY_STRING'] ?? '', 'auth_ok' => hash_equals($goodKey, $given), 'has_key_in_url' => str_contains($_SERVER['REQUEST_URI'], 'ep_live'),
+        'idem' => $_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? null, 'ct' => $_SERVER['CONTENT_TYPE'] ?? null, 'ua' => $_SERVER['HTTP_USER_AGENT'] ?? null]) . "\n", FILE_APPEND | LOCK_EX);
+    if ($ep === 'health') $ok(200, ['status' => 'ok']);
+    if ($takeMode('slow')) { sleep(2); }
+    if ($takeMode('fail503')) $err(503, 'INTERNAL_ERROR', 'Service unavailable.');
+    if ($takeMode('rate429')) { header('Retry-After: ' . (int)($mode['retry_after'] ?? 1)); $err(429, 'RATE_LIMIT_EXCEEDED', 'Rate limit of 120 requests per minute exceeded.'); }
+    if (!hash_equals($goodKey, $given)) $err(401, 'INVALID_CREDENTIALS', 'The API key is invalid.');
+    $leadsFile = $stateDir . '/edu_leads.json';
+    $all = is_file($leadsFile) ? json_decode(file_get_contents($leadsFile), true) : [];
+    if ($ep === 'me') $ok(200, ['key_id' => '1', 'key_prefix' => 'ep_live_abcd1234', 'name' => 'Awan Inbox key', 'application' => 'Awan Solution Unified Inbox', 'status' => 'active', 'expires_at' => '2027-12-01T00:00:00+05:00',
+        'rate_limit_per_minute' => 120, 'permissions' => ['leads' => ($mode['leads_perm'] ?? ['read' => true, 'create' => true, 'update' => true, 'delete' => false])]]);
+    if ($ep === 'leads' && ($seg[4] ?? '') === '' && $method === 'GET') {
+        if (isset($_GET['sort']) && !in_array($_GET['sort'], ['created_at', 'updated_at', 'institute_name', 'status'], true)) $err(422, 'INVALID_PARAMETER', 'Invalid sort field.', ['errors' => ['sort' => 'Not allowed.']]);
+        if (isset($mode['fail_page']) && (int)($_GET['page'] ?? 1) === (int)$mode['fail_page'] && $takeMode('fail_page_times')) $err(503, 'INTERNAL_ERROR', 'Service unavailable.');
+        $sk = $_GET['sort'] ?? 'updated_at'; $dir = ($_GET['order'] ?? 'desc') === 'asc' ? 1 : -1;
+        usort($all, fn($a, $b) => $dir * strcmp((string)($a[$sk] ?? $a['updated_at']), (string)($b[$sk] ?? $b['updated_at'])) ?: $dir * ((int)$a['id'] <=> (int)$b['id']));
+        $per = max(1, min(100, (int)($_GET['per_page'] ?? 25))); $page = max(1, (int)($_GET['page'] ?? 1));
+        $all = array_values(array_filter($all, fn($l) => empty($l['archived'])));
+        $ok(200, array_slice($all, ($page - 1) * $per, $per), ['page' => $page, 'per_page' => $per, 'total' => count($all), 'total_pages' => (int)ceil(count($all) / $per)]);
+    }
+    if ($ep === 'leads' && ($seg[4] ?? '') !== '' && $method === 'GET') {
+        foreach ($all as $l) if ((string)$l['id'] === $seg[4]) $ok(200, $l);
+        $err(404, 'LEAD_NOT_FOUND', 'Lead not found.');
+    }
+    if ($ep === 'leads' && ($seg[4] ?? '') === '' && $method === 'POST') {
+        if (!str_contains($_SERVER['CONTENT_TYPE'] ?? '', 'application/json')) $err(415, 'UNSUPPORTED_MEDIA_TYPE', 'Send the body as JSON with Content-Type: application/json.');
+        $idem = $_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? null; $idf = $stateDir . '/edu_idem.json';
+        $store = is_file($idf) ? json_decode(file_get_contents($idf), true) : [];
+        if ($idem && isset($store[$idem])) { header('Idempotency-Replayed: true'); $ok(201, $store[$idem]); }
+        $miss = array_values(array_filter(['institute_name', 'contact_name', 'whatsapp_full'], fn($f) => empty($json[$f])));
+        if ($miss) $err(422, 'VALIDATION_FAILED', 'One or more fields are invalid.', ['errors' => array_fill_keys($miss, 'This field is required.')]);
+        $lead = ['id' => 1000 + count($all), 'status' => 'new', 'archived' => false, 'created_at' => date('c'), 'updated_at' => date('c')] + $json;
+        $all[] = $lead; file_put_contents($leadsFile, json_encode($all));
+        if ($idem) { $store[$idem] = $lead; file_put_contents($idf, json_encode($store)); }
+        file_put_contents($stateDir . '/edu_log.jsonl', json_encode(['created' => $lead['id']]) . "\n", FILE_APPEND | LOCK_EX);
+        $ok(201, $lead);
+    }
+    $err(404, 'NOT_FOUND', 'Not found.');
 }
 
 // ---- authentication -----------------------------------------------------------------------------------------------------
