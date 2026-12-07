@@ -2281,6 +2281,37 @@ $test(43, 'Integration security: CSRF on every state-changing endpoint, missing 
     $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
     t_ok($S('eduportal_status') === 'connected', 'and connecting again with the valid key works');
 });
+$test(44, 'Before migrations 013–016 (code deployed first): the connection form still works, import features are hidden, nothing else breaks', 'auto', function () use ($app, $mockBase, $one, $pdo) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64); $base = $mockBase . '/eduportal/api/v1';
+    $tables = ['external_leads', 'external_sync_runs', 'external_sync_failures', 'external_webhook_events', 'lead_followups', 'contact_optouts'];
+    $S = fn(string $k) => (string)$one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+    $app->form('/integrations/eduportal/disconnect');
+    $pdo->exec('SET FOREIGN_KEY_CHECKS=0');
+    foreach ($tables as $t) $pdo->exec("RENAME TABLE `$t` TO `{$t}__bak`");
+    try {
+        $r = $app->get('/integrations/eduportal'); $p = $r['body'];
+        t_ok($r['code'] === 200 && str_contains($p, 'Database update pending') && str_contains($p, 'name="base_url"') && str_contains($p, 'name="api_key"') && str_contains($p, 'Test Connection') && str_contains($p, 'Connect EduPortal'), 'without the new tables the page still shows the API Base URL, API Key, Test Connection and Connect EduPortal, plus a clear migration notice');
+        t_ok(!str_contains($p, 'id="edImport"') && !str_contains($p, 'id="edDry"') && !str_contains($p, 'Import Existing Leads'), 'import, dry run and sync controls are hidden until the migrations are applied');
+        $app->form('/integrations/eduportal/test', ['base_url' => $base, 'api_key' => $key]);
+        t_ok($S('eduportal_status') !== 'connected', 'Test Connection with unsaved values saves nothing');
+        $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
+        t_ok($S('eduportal_status') === 'connected' && $S('eduportal_key_enc') !== '' && !str_contains($S('eduportal_key_enc'), $key), 'Connect EduPortal verifies the key and stores it encrypted even before the migrations');
+        t_ok($app->get('/integrations/eduportal')['code'] === 200 && str_contains($app->get('/integrations/eduportal')['body'], 'Connected'), 'the page then shows Connected');
+        t_ok($app->api('/integrations/eduportal/dryrun', ['restart' => 1])['code'] === 409 && $app->api('/integrations/eduportal/import/start', ['mode' => 'initial'])['code'] === 409, 'dry run and import answer 409 with an explanation instead of failing');
+        $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+        $pdo->exec("INSERT IGNORE INTO contacts (wa_id,name) VALUES ('923440000044','Pre Migration')"); $cid = (int)$one("SELECT id FROM contacts WHERE wa_id='923440000044'");
+        $pdo->prepare('INSERT IGNORE INTO conversations (channel_id,contact_id,last_message_at) SELECT MIN(id),?,NOW() FROM whatsapp_channels')->execute([$cid]);
+        $codes = [];
+        foreach (['/integrations/eduportal/dashboard', '/integrations/eduportal/logs', '/integrations/eduportal/automation', '/inbox', '/contacts', '/contacts?source=eduportal', '/contacts/view?id=' . $cid, '/'] as $u) $codes[$u] = $app->get($u)['code'];
+        t_ok(!array_filter($codes, fn($c) => $c !== 200), 'the other EduPortal pages, the Inbox, Contacts and a contact page keep working (no error pages)' . (($b = array_filter($codes, fn($c) => $c !== 200)) ? ' — failing: ' . json_encode($b) : ''));
+        $j = $app->json('/api/conversations?filter=all');
+        t_ok(($j['ok'] ?? false) === true, 'the conversation list API keeps working');
+    } finally {
+        foreach ($tables as $t) $pdo->exec("RENAME TABLE `{$t}__bak` TO `$t`");
+        $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
+    }
+    t_ok((int)$one('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (\'external_leads\',\'lead_followups\')') === 2, 'tables restored for the rest of the run');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

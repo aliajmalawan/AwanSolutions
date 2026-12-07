@@ -83,10 +83,14 @@ class ContactController
 
         $allowed = allowed_channel_ids();
         $have = array_column($convs, 'channel_id');
-        $ext = db()->prepare('SELECT source, external_id, integration_name, lead_status, archived, first_imported_at, last_synced_at FROM external_leads WHERE contact_id=? ORDER BY id');
-        $ext->execute([$id]);
+        $external = [];   // the lead tables exist only after migration 013: until then the contact page simply has no lead panel
+        if (LeadImportService::ready()) {
+            $ext = db()->prepare('SELECT source, external_id, integration_name, lead_status, archived, first_imported_at, last_synced_at FROM external_leads WHERE contact_id=? ORDER BY id');
+            $ext->execute([$id]);
+            $external = $ext->fetchAll();
+        }
         view('contacts/show', [
-            'title' => $contact['name'] ?: '+' . $contact['wa_id'], 'active' => 'contacts', 'c' => $contact, 'convs' => $convs, 'external' => $ext->fetchAll(), 'followups' => \App\Services\LeadAutomationService::history(20, $id),
+            'title' => $contact['name'] ?: '+' . $contact['wa_id'], 'active' => 'contacts', 'c' => $contact, 'convs' => $convs, 'external' => $external, 'followups' => \App\Services\LeadAutomationService::history(20, $id),
             'optedOut' => \App\Services\LeadAutomationService::ready() && \App\Services\LeadAutomationService::optedOut($id),
             // numbers this customer has not been contacted on yet
             'otherChannels' => array_values(array_filter(Channel::all($allowed), fn($ch) => $ch['status'] === 'active' && !in_array($ch['id'], $have))),

@@ -1,5 +1,5 @@
 <?php
-/** @var array $c @var array $logs @var array $sync @var array $hook */
+/** @var array $c @var array $logs @var array $sync @var array $hook @var bool $pm */
 view('layout/header', compact('title', 'active'));
 $st = $c['status'];
 $badge = ['connected' => ['success', 'Connected', 'fa-circle-check'], 'error' => ['danger', 'Connection problem', 'fa-triangle-exclamation'],
@@ -13,6 +13,11 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
     <div class="d-flex gap-2"><a class="btn btn-outline-primary" href="<?= url('/integrations/eduportal/dashboard') ?>"><i class="fa-solid fa-gauge"></i> Dashboard</a><?php if (can('automation.manage')): ?><a class="btn btn-outline-primary" href="<?= url('/integrations/eduportal/automation') ?>"><i class="fa-solid fa-robot"></i> AI automation</a><?php endif; ?>
     <a class="btn btn-outline-secondary" href="<?= url('/logs/api?endpoint=eduportal') ?>"><i class="fa-solid fa-list"></i> View Logs</a></div>
   </div>
+
+  <?php if ($pm): ?>
+  <div class="alert alert-warning small"><div class="fw-semibold mb-1"><i class="fa-solid fa-database"></i> Database update pending</div>
+    You can already enter the API Base URL and API Key, press <b>Test Connection</b> and <b>Connect EduPortal</b> — these only use the existing settings. Importing leads, the dry run, webhooks and AI automation appear after migrations 013–016 are applied (take a database backup, then run <code>php database/migrate.php</code> on the server).</div>
+  <?php endif; ?>
 
   <div class="row g-3">
     <!-- configuration -->
@@ -48,6 +53,7 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
         </div>
       </form>
 
+      <?php if (!$pm): ?>
       <!-- dry run -->
       <div class="card mt-3" id="edDry" data-url="<?= e(url('/integrations/eduportal/dryrun')) ?>">
         <div class="card-header fw-semibold d-flex justify-content-between align-items-center gap-2"><span>Dry run <span class="text-muted fw-normal">— preview, imports nothing</span></span><span class="badge text-bg-secondary" id="edyBadge">Not run</span></div>
@@ -135,6 +141,8 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
       </div>
       <script type="application/json" id="edSync"><?= json_encode($sync + ['configured' => $c['configured']], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?></script>
 
+      <?php endif; /* !$pm: dry run + initial import */ ?>
+
       <?php if ($hook['recent']): ?>
       <div class="card mt-3" id="webhookEvents">
         <div class="card-header fw-semibold">Recent webhook events</div>
@@ -198,6 +206,7 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
       <div class="card mt-3">
         <div class="card-header fw-semibold">Actions</div>
         <div class="card-body d-grid gap-2">
+          <?php if (!$pm): ?>
           <form method="post" action="<?= url('/integrations/eduportal/sync') ?>" class="m-0" data-confirm="Import every lead from EduPortal into Contacts? Existing contacts are matched by WhatsApp number and never duplicated." data-confirm-title="Sync existing leads" data-confirm-ok="Start sync"><?= csrf_field() ?>
             <input type="hidden" name="mode" value="full">
             <button class="btn btn-outline-primary w-100" <?= $c['configured'] ? '' : 'disabled' ?>><i class="fa-solid fa-cloud-arrow-down"></i> Import Existing Leads</button></form>
@@ -208,6 +217,7 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
             <label class="form-label small mb-1" for="edLead">Fetch one lead</label>
             <div class="input-group"><input id="edLead" name="lead_id" class="form-control" inputmode="numeric" pattern="[0-9]*" placeholder="EduPortal lead ID, e.g. 57" required <?= $c['configured'] ? '' : 'disabled' ?>>
               <button class="btn btn-outline-primary" <?= $c['configured'] ? '' : 'disabled' ?>><i class="fa-solid fa-user-plus"></i> Import</button></div></form>
+          <?php endif; ?>
           <a class="btn btn-outline-secondary" href="<?= url('/logs/api?endpoint=eduportal') ?>"><i class="fa-solid fa-list"></i> View Logs</a>
           <form method="post" action="<?= url('/integrations/eduportal/disconnect') ?>" class="m-0" data-confirm="This deletes the saved API key and turns Auto Sync off. Contacts that were already imported stay." data-confirm-title="Disconnect EduPortal" data-confirm-ok="Disconnect"><?= csrf_field() ?>
             <button class="btn btn-outline-danger w-100" <?= $c['has_key'] ? '' : 'disabled' ?>><i class="fa-solid fa-link-slash"></i> Disconnect</button></form>

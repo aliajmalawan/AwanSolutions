@@ -10,16 +10,30 @@ class IntegrationController
     private const BACK = '/integrations/eduportal';
 
     /** Migrations 013–016 missing (code uploaded first): show what to do instead of an error page. */
+    private function migrationsPending(): bool
+    {
+        return !(\App\Services\LeadImportService::ready() && EduPortalWebhookService::tablesReady() && LeadAutomationService::ready());
+    }
+
+    /** Endpoints that need the new tables answer clearly instead of failing. */
+    private function needTables(bool $json = false): void
+    {
+        if (!$this->migrationsPending()) return;
+        $m = 'Database migrations 013–016 have not been applied yet. Connecting and testing work; importing needs the migrations.';
+        if ($json) json_out(['ok' => false, 'error' => $m], 409);
+        $this->fail($m);
+    }
+
     private function pending(): bool
     {
-        if (\App\Services\LeadImportService::ready() && EduPortalWebhookService::tablesReady() && LeadAutomationService::ready()) return false;
+        if (!$this->migrationsPending()) return false;
         view('integrations/migrations_pending', ['title' => 'EduPortal integration', 'active' => 'integrations']);
         return true;
     }
 
     public function eduportal(): void
     {
-        if ($this->pending()) return;
+        $pm = $this->migrationsPending();   // limited mode: the connection form, Test Connection and Connect still work (they only use `settings`); import / webhook / dry run need the tables
         $logs = db()->query("SELECT created_at, method, endpoint, http_status, duration_ms, response_summary FROM api_logs WHERE endpoint LIKE 'eduportal%' ORDER BY id DESC LIMIT 12")->fetchAll();
         view('integrations/eduportal', [
             'title' => 'EduPortal integration', 'active' => 'integrations', 'logs' => $logs,
@@ -27,10 +41,10 @@ class IntegrationController
                 'name' => EduPortalService::name(), 'base_url' => Setting::get('eduportal_base_url'), 'has_key' => EduPortalService::hasKey(), 'key_hint' => EduPortalService::keyHint(),
                 'auto' => EduPortalService::autoSync(), 'status' => Setting::get('eduportal_status'), 'status_msg' => Setting::get('eduportal_status_msg'),
                 'checked_at' => Setting::get('eduportal_checked_at'), 'last_sync_at' => Setting::get('eduportal_last_sync_at'), 'last_sync_msg' => Setting::get('eduportal_last_sync_msg'),
-                'last_webhook_at' => Setting::get('eduportal_last_webhook_at'), 'configured' => EduPortalService::configured(), 'imported' => EduPortalService::importedCount(),
+                'last_webhook_at' => Setting::get('eduportal_last_webhook_at'), 'configured' => EduPortalService::configured(), 'imported' => $pm ? 0 : EduPortalService::importedCount(),
                 'cursor' => Setting::get('eduportal_sync_cursor'),
             ],
-            'sync' => $this->syncState(), 'hook' => $this->hookState(), 'dry' => EduPortalImportService::dryLast(),
+            'sync' => $pm ? ['current' => null, 'history' => [], 'failures' => [], 'open_failures' => 0] : $this->syncState(), 'hook' => $this->hookState(), 'dry' => EduPortalImportService::dryLast(), 'pm' => $pm,
         ]);
     }
 
@@ -215,7 +229,7 @@ class IntegrationController
 
     public function eduportalSync(): void
     {
-        $this->throttle();
+        $this->throttle(); $this->needTables();
         if (!EduPortalService::configured()) $this->fail('Connect EduPortal first (save the Base URL and API key).');
         $full = input('mode') === 'full';
         $r = EduPortalService::syncLeads($full, (int)(auth_user()['id'] ?? 0) ?: null);
@@ -227,7 +241,7 @@ class IntegrationController
     /** Fetch one lead by its EduPortal id (GET /leads/{id}) and import it through the same duplicate-safe path as the full sync. */
     public function eduportalLead(): void
     {
-        $this->throttle();
+        $this->throttle(); $this->needTables();
         $id = (int)preg_replace('/\D/', '', (string)input('lead_id'));
         if ($id < 1) $this->fail('Enter the EduPortal lead ID (a number).');
         $r = EduPortalService::importLead($id);
@@ -239,7 +253,7 @@ class IntegrationController
     /** Put failed webhook events back in the queue (after the cause was fixed). */
     public function webhookRetry(): void
     {
-        $this->throttle();
+        $this->throttle(); $this->needTables();
         try { $n = EduPortalWebhookService::retryFailed(); } catch (\Throwable) { $this->fail('The webhook queue table is missing — run the pending migrations first.'); }
         AuditService::log('integration.eduportal.webhook', 'settings', null, "requeued $n failed webhook event(s)");
         flash('success', $n ? "$n failed event(s) are queued again; the background worker will process them within a minute." : 'There are no failed webhook events.');
@@ -265,12 +279,13 @@ class IntegrationController
         return ['current' => $last, 'history' => $hist, 'failures' => EduPortalImportService::failures(20), 'open_failures' => EduPortalImportService::openFailureCount()];
     }
 
-    public function importStatus(): void { json_out(['ok' => true] + $this->syncState()); }
+    public function importStatus(): void { $this->needTables(true); json_out(['ok' => true] + $this->syncState()); }
 
     /** Start (or continue) the initial import / a retry pass. restart=1 begins again from page 1. */
     /** Dry run: one time-boxed slice of a read-only walk through every EduPortal page. Writes nothing to contacts / leads / conversations and sends nothing. */
     public function dryRun(): void
     {
+        $this->needTables(true);
         $this->jsonThrottle('dry', 240);
         if (!EduPortalService::configured()) json_out(['ok' => false, 'error' => 'Connect EduPortal first (save the Base URL and API key).'], 422);
         $restart = (bool)input('restart');
@@ -284,6 +299,7 @@ class IntegrationController
 
     public function importStart(): void
     {
+        $this->needTables(true);
         $this->jsonThrottle('start', 20);
         if (!EduPortalService::configured()) json_out(['ok' => false, 'error' => 'Connect EduPortal first (save the Base URL and API key).'], 422);
         $mode = input('mode') === 'retry' ? 'retry' : 'initial';
@@ -297,6 +313,7 @@ class IntegrationController
     /** Do one slice of work (about 15 s) on a run; the browser calls this until `done`. */
     public function importStep(): void
     {
+        $this->needTables(true);
         $this->jsonThrottle('step', 240);
         $id = (int)input('run_id');
         if ($id < 1) json_out(['ok' => false, 'error' => 'Missing import run.'], 422);
