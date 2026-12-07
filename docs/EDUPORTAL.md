@@ -108,3 +108,32 @@ Off by default. Configure at **Integrations → EduPortal → AI automation** (p
 * Languages: English / Urdu / Roman Urdu template variants per step; the default language picks the variant.
 
 **Deploy order.** Apply migrations 013 → 016 (016 adds `lead_followups`, `contact_optouts`), then deploy code. Nothing sends until an admin enables the feature. n8n workflows are not changed by this release; to use the new `lead` field, update the AI workflow yourself (read `lead.agent_profile` / `lead.knowledge`). The admin must make sure the lead form shows opt-in wording — the consent checkbox is that confirmation.
+
+## Phase 9 — Dashboard and logs
+
+* **Dashboard:** Integrations → EduPortal → *Dashboard* (`/integrations/eduportal/dashboard`, permission `credentials.manage`). Shows connection status, imported leads, new leads today, updated leads today (leads that changed today after the day they were first imported), open failed imports, last successful synchronization, webhook events received / failed / queued, and the AI automation status (active, or the reason it is off) with today's automated messages. Each number is read straight from `external_leads`, `external_sync_*`, `external_webhook_events`, `lead_followups`; a table from a migration not yet applied just shows 0.
+* **Logs:** `/integrations/eduportal/logs` merges API calls (`api_logs`), webhook events, failed imports and AI follow-ups, newest first, filterable by type and "errors only", paginated. Recent problems are also listed on the dashboard.
+* **Privacy:** no credentials, signatures or raw webhook payloads are ever displayed. Diagnostics shown or stored for webhook events, failed imports and follow-ups go through `redact_secrets()` and the new `mask_pii()` (e-mail addresses → `[email]`, phone numbers → `[phone …NN]`), both when written and again when displayed.
+* No schema change; nothing to migrate for this phase.
+
+## Phase 10 — Test coverage (staging = throw-away DB + doubles)
+
+Run `php tests/acceptance.php` (creates `awan_solutions_acceptance`, a Graph/EduPortal/n8n test double and a private app server; never touches the real database or real services). Last run: **40 of 40 tests, 548 checks**. Tests 4, 9, 10, 13 still need a real Meta number / phone (see docs/ACCEPTANCE.md).
+
+| Required check | Test(s) |
+|---|---|
+| Successful API connection | 33, 34 |
+| Invalid API key | 33 (format refused, 401 → "Connection problem"), 34 (Bearer auth, secure errors) |
+| Permission rejection | 33, 36, 37, 39, 40 (agents get 403 on every integration page/action) |
+| Lead import | 35, 36 |
+| Existing contact matching | 35, 38 |
+| Duplicate prevention | 35 (UNIQUE source+external id), 37 (event ids), 38, 39 |
+| Updated leads | 35, 36 (incremental), 37 (`lead.updated`), 38, 40 |
+| Webhook signature verification | 37 |
+| Replay protection | 37 (stale/future timestamps, repeated event ids) |
+| Webhook retries | 37 (back-off, "Retry failed events") |
+| Interrupted synchronization | 36 (resume, API outage, failed-record retry) |
+| AI trigger | 39 |
+| AI duplicate prevention | 39 (UNIQUE step, repeated workers, duplicate events) |
+| Human handover | 39 (keyword, button, agent reply, takeover) |
+| Existing inbox functionality | 1–32 plus 38 (source filter, assignment rules unchanged) |

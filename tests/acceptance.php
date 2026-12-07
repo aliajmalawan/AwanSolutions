@@ -2097,9 +2097,7 @@ $test(40, 'EduPortal dashboard and logs: status, lead / webhook / failure / AI n
     $pdo->prepare("INSERT INTO api_logs (direction,method,endpoint,http_status,duration_ms,response_summary) VALUES ('out','GET','eduportal GET /leads',200,80,'ok')")->execute();
 
     $num = fn(string $html, string $label) => preg_match('/stat-num">(\d+)<\/div>\s*<div class="stat-label">' . preg_quote($label, '/') . '</', $html, $m) ? (int)$m[1] : -1;
-    $r = $app->get('/integrations/eduportal/dashboard'); $p = $r['body'];
-    $leads = (int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal'"); $today = (int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal' AND first_imported_at>=CURDATE()");
-");
+    $r = $app->get('/integrations/eduportal/dashboard'); $p = $r['body'];    $leads = (int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal'"); $today = (int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal' AND first_imported_at>=CURDATE()");
     t_ok($r['code'] === 200 && $num($p, 'Imported leads') === $leads && $num($p, 'New leads today') === $today && $leads >= 0, 'the dashboard shows the number of imported leads and the leads imported today (matches the database)');
     t_ok($num($p, 'Webhook events received') === 3 && $num($p, 'Webhook failures') === 1 && $num($p, 'Failed imports (open)') === 1, 'it shows webhook events received (3), webhook failures (1) and open failed imports (1)');
     t_ok(str_contains($p, 'Connected') && str_contains($p, 'Last successful synchronization') && str_contains($p, 'Updated leads today') && str_contains($p, 'AI automation'), 'it shows the connection status, the last synchronization, updated leads and the AI automation status');
