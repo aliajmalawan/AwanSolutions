@@ -332,6 +332,7 @@ final class LeadAutomationService
             log_error('lead follow-up bookkeeping failed: ' . $e->getMessage());
             try { $pdo->prepare("UPDATE lead_followups SET status='sent', message_id=?, sent_at=NOW(), locked_at=NULL WHERE id=?")->execute([$mid, $row['id']]); } catch (\Throwable) {}
         }
+        if ((int)$row['step'] === 0) N8nService::enqueueLead($convId, $contactId, $mid, self::SOURCE, (string)$row['external_id']);   // optional, default off; see N8nService::enqueueLead
         RealtimePublisher::publish("conversation.$convId", ['event' => 'message.created', 'direction' => 'out']);
         RealtimePublisher::publish('inbox', ['conversation_id' => $convId, 'channel_id' => $channelId]);
         return true;

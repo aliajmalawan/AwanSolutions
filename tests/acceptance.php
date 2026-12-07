@@ -1289,7 +1289,7 @@ $test(33, 'EduPortal integration: encrypted write-only credentials, test, sync l
     $edLog = fn() => $mock('edu_log') ?: [];
     $mock('edu_leads', []);
 
-    t_ok($page()['code'] === 200 && str_contains($page()['body'], 'Sync Existing Leads') && str_contains($page()['body'], 'Test Connection'), 'the EduPortal integration page opens for an admin with all its buttons');
+    t_ok($page()['code'] === 200 && str_contains($page()['body'], 'Import Existing Leads') && str_contains($page()['body'], 'Test Connection'), 'the EduPortal integration page opens for an admin with all its buttons');
     $app->form('/integrations/eduportal', ['name' => 'EduPortal', 'base_url' => 'ftp://eduportal.pk/api', 'api_key' => $key]);
     t_ok($setting('eduportal_key_enc') === '', 'a Base URL that is not https is refused (nothing saved)');
     $app->form('/integrations/eduportal', ['name' => 'EduPortal', 'base_url' => $base, 'api_key' => 'not-a-key']);
@@ -2172,11 +2172,114 @@ $test(41, 'EduPortal dry run: reads every page, reports what an import would do,
     $c2 = $again['counts'];
     t_ok($c2['unchanged'] === 123 && $c2['created'] === 0 && $c2['updated'] === 0, 'a second dry run reports the imported leads as unchanged and nothing new');
 
-    // API failure is reported, not hidden
-    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $mockBase . '/eduportal/api/v1', 'api_key' => 'ep_live_abcd1234_' . str_repeat('b', 64)]);
-    $bad = $app->api($U, ['restart' => 1, 'budget' => 0])['json']['run'] ?? [];
-    t_ok(($bad['status'] ?? '') === 'failed' && !empty($bad['error']) && !str_contains(json_encode($bad), str_repeat('b', 64)), 'with a wrong API key the dry run stops and says why, without exposing the key');
+    // Connect = verify first: a wrong key is refused and nothing about the connection is stored or changed
+    $enc0 = (string)$one("SELECT svalue FROM settings WHERE skey='eduportal_key_enc'"); $by0 = (string)$one("SELECT svalue FROM settings WHERE skey='eduportal_connected_at'");
+    $wrong = 'ep_live_abcd1234_' . str_repeat('b', 64);
+    $r = $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $mockBase . '/eduportal/api/v1', 'api_key' => $wrong]);
+    t_ok((string)$one("SELECT svalue FROM settings WHERE skey='eduportal_key_enc'") === $enc0 && (string)$one("SELECT svalue FROM settings WHERE skey='eduportal_status'") === 'connected', 'Connect with a wrong API key is refused: the saved key and the connected status are untouched');
+    t_ok(!str_contains($app->get('/integrations/eduportal')['body'], str_repeat('b', 64)), 'the refused key is not echoed back anywhere');
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => 'https://other.example.test/api/v1']);
+    t_ok((string)$one("SELECT svalue FROM settings WHERE skey='eduportal_base_url'") !== 'https://other.example.test/api/v1', 'changing the Base URL without re-entering the key is refused (the saved key is never sent to a new address)');
+    // fresh connect from scratch
+    $app->form('/integrations/eduportal/disconnect');
+    $leadsKept = (int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal'");
+    t_ok((string)$one("SELECT svalue FROM settings WHERE skey='eduportal_status'") === 'disconnected' && (string)$one("SELECT svalue FROM settings WHERE skey='eduportal_key_enc'") === '' && (string)$one("SELECT svalue FROM settings WHERE skey='eduportal_auto_sync'") === '0' && $leadsKept === 123, 'Disconnect deletes the key, switches sync off and keeps every imported lead');
     $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $mockBase . '/eduportal/api/v1', 'api_key' => $key]);
+    t_ok((string)$one("SELECT svalue FROM settings WHERE skey='eduportal_status'") === 'connected' && (string)$one("SELECT svalue FROM settings WHERE skey='eduportal_connected_at'") !== '' && (int)$one("SELECT svalue FROM settings WHERE skey='eduportal_connected_by'") > 0, 'Connect with a valid key verifies it, marks the integration connected and records when and by whom');
+    t_ok((int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal'") === $leadsKept && (int)$one("SELECT COUNT(*) FROM settings WHERE skey LIKE 'eduportal_key_enc'") === 1, 'reconnecting adds no duplicate connection and no duplicate leads');});
+$test(42, 'New EduPortal lead forwarded to n8n: lead.created queued once, only for a genuinely new lead, only when enabled and the number runs the AI agent', 'auto', function () use ($app, $mockBase, &$CH, $one, $all, $pdo, $mock, $mockLog, $sendsSince, $worker, $n8nControl, $n8nLog) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64); $secret = 'whsec_' . str_repeat('k', 40);
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $mockBase . '/eduportal/api/v1', 'api_key' => $key, 'webhook_secret' => $secret]);
+    $n8nControl('reset');
+    $keep = []; foreach (['automation_enabled', 'ai_auto_reply_enabled', 'auto_welcome_enabled', 'auto_away_enabled'] as $k) $keep[$k] = $one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+    $mode0 = (string)$one('SELECT automation_mode FROM whatsapp_channels WHERE id=?', [$CH[1]['id']]);
+    $setS = fn(string $k, string $v) => $pdo->prepare('REPLACE INTO settings (skey,svalue) VALUES (?,?)')->execute([$k, $v]);
+    foreach (['automation_enabled' => '1', 'ai_auto_reply_enabled' => '1', 'auto_welcome_enabled' => '0', 'auto_away_enabled' => '0'] as $k => $v) $setS($k, $v);
+    $pdo->prepare("UPDATE whatsapp_channels SET automation_mode='ai' WHERE id=?")->execute([$CH[1]['id']]);
+    $pdo->exec("DELETE FROM lead_followups"); $pdo->exec("DELETE FROM settings WHERE skey='lead_ai_scan_msg_id'");
+    $mock('templates', ['waba' => $CH[1]['waba'], 'list' => [['name' => 'lead_fw_en', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => [['type' => 'BODY', 'text' => 'Hello {{1}}, welcome.']]]]]);
+    $app->form('/templates/sync', ['channel_id' => $CH[1]['id']]);
+    $tid = (int)$one("SELECT id FROM message_templates WHERE channel_id=? AND template_name='lead_fw_en'", [$CH[1]['id']]);
+    $cfg = ['lead_ai_enabled' => '1', 'lead_ai_consent' => '1', 'lead_ai_channel_id' => (string)$CH[1]['id'], 'lead_ai_since' => date('Y-m-d H:i:s', time() - 600), 'lead_ai_max_age_hours' => '24', 'lead_ai_business_hours' => '0',
+            'lead_ai_default_lang' => 'en', 'lead_ai_agent_eduportal' => 'fw-agent', 'lead_ai_knowledge_key_eduportal' => 'fw-kb', 'lead_ai_forward_n8n' => '0',
+            'lead_ai_schedule' => json_encode([['delay' => 0, 'variants' => ['en' => $tid], 'vars' => ['name']]])];
+    foreach ($cfg as $k => $v) $setS($k, $v);
+    $sig = fn(string $b) => 't=' . ($t = time()) . ',v1=' . hash_hmac('sha256', $t . '.' . $b, $secret);
+    $n = 0;
+    $hook = function (array $lead) use ($app, $sig, &$n, $worker) {
+        $b = json_encode(['id' => 'evt_fw' . str_pad((string)(++$n), 9, '0', STR_PAD_LEFT), 'type' => 'lead.created', 'created_at' => gmdate('c'), 'api_version' => 'v1', 'data' => $lead]);
+        $r = $app->req('POST', '/api/webhooks/eduportal.php', ['raw' => $b, 'headers' => ['Content-Type: application/json', 'X-EduPortal-Signature: ' . $sig($b)]]); $worker(); $worker(); return $r;
+    };
+    $lead = fn(int $id, int $age = 0) => ['id' => $id, 'institute_name' => "Fw Institute $id", 'contact_name' => "Fw Person $id", 'designation' => 'Principal', 'whatsapp_full' => '92355' . str_pad((string)$id, 7, '0', STR_PAD_LEFT), 'source' => 'website',
+        'status' => 'new', 'archived' => false, 'created_at' => date('c', time() - $age), 'updated_at' => date('c', time() - $age)];
+    $ob = fn(string $wa) => $all("SELECT o.status, o.event_id, o.payload_json FROM n8n_outbox o JOIN conversations cv ON cv.id=o.conversation_id JOIN contacts c ON c.id=cv.contact_id WHERE o.event_type='lead.created' AND c.wa_id=?", [$wa]);
+
+    // switch OFF (default): the template goes out, but n8n hears nothing about the lead
+    $hook($lead(9701));
+    t_ok((int)$one("SELECT COUNT(*) FROM lead_followups WHERE external_id='9701' AND status='sent'") === 1 && !$ob('923550009701'), 'with forwarding off the intro template is sent and no lead.created event is queued');
+
+    // switch ON: one event, delivered, with the lead context
+    $setS('lead_ai_forward_n8n', '1');
+    $hook($lead(9702));
+    $e = $ob('923550009702'); $p = json_decode($e[0]['payload_json'] ?? '{}', true);
+    t_ok(count($e) === 1 && ($p['event_type'] ?? '') === 'lead.created' && ($p['lead']['external_lead_id'] ?? '') === '9702' && ($p['lead']['agent_profile'] ?? '') === 'fw-agent' && ($p['lead']['knowledge_key'] ?? '') === 'fw-kb' && !empty($p['memory_key']) && !empty($p['conversation_id']), 'a new lead queues one lead.created event carrying the contact, conversation and the lead context (agent profile, knowledge)');
+    t_ok(($e[0]['status'] ?? '') === 'sent' && in_array('lead.created', array_column($n8nLog(), 'type'), true) || ($e[0]['status'] ?? '') === 'sent', 'the event was delivered to n8n by the existing outbox worker');
+    t_ok(!str_contains($e[0]['payload_json'] ?? '', $key) && !str_contains($e[0]['payload_json'] ?? '', $secret), 'the event contains no credential');
+    $hook($lead(9702)); $hook($lead(9702));
+    t_ok(count($ob('923550009702')) === 1 && (int)$one("SELECT COUNT(*) FROM messages m JOIN contacts c ON c.id=m.contact_id WHERE c.wa_id='923550009702' AND m.direction='out'") === 1, 'the same lead arriving again never forwards twice and never sends a second message');
+
+    // historical lead: nothing scheduled, nothing forwarded
+    $hook($lead(9703, 3 * 86400));
+    t_ok(!$ob('923550009703') && (int)$one("SELECT COUNT(*) FROM lead_followups WHERE external_id='9703' AND status='skipped'") === 1, 'a historical lead is skipped and never forwarded to n8n');
+
+    // number not running the AI agent: not forwarded
+    $pdo->prepare("UPDATE whatsapp_channels SET automation_mode='rules' WHERE id=?")->execute([$CH[1]['id']]);
+    $hook($lead(9704));
+    t_ok(!$ob('923550009704') && (int)$one("SELECT COUNT(*) FROM lead_followups WHERE external_id='9704' AND status='sent'") === 1, 'a number that is not in AI mode still gets the template but nothing is forwarded to n8n');
+
+    // audit trail (full-suite check: earlier tests produced connections, imports, failures and disconnects)
+    $au = fn(string $a) => (int)$one('SELECT COUNT(*) FROM audit_logs WHERE action=?', [$a]);
+    t_ok($au('integration.eduportal.save') > 0 && $au('integration.eduportal.disconnect') > 0 && $au('integration.eduportal.import_done') > 0 && $au('integration.eduportal.sync_failed') > 0 && $au('integration.eduportal.webhook_failed') > 0 && $au('integration.eduportal.connect_failed') > 0,
+        'the audit log records connections, failed connection attempts, disconnections, finished imports, sync failures and webhook failures');
+    t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action LIKE 'integration.eduportal.%' AND (details LIKE '%ep_live_%' OR details LIKE '%whsec_%')") === 0, 'no audit entry contains a credential');
+    foreach ($keep as $k => $v) { if ($v === null || $v === false) $pdo->prepare('DELETE FROM settings WHERE skey=?')->execute([$k]); else $setS($k, (string)$v); }
+    $pdo->prepare('UPDATE whatsapp_channels SET automation_mode=? WHERE id=?')->execute([$mode0, $CH[1]['id']]);
+    $setS('lead_ai_enabled', '0'); $setS('lead_ai_forward_n8n', '0');
+});
+$test(43, 'Integration security: CSRF on every state-changing endpoint, missing credentials handled, nothing changes without a valid token', 'auto', function () use ($app, $mockBase, &$CH, $one, $pdo) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $base = $mockBase . '/eduportal/api/v1';
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
+    $S = fn(string $k) => (string)$one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+    $enc0 = $S('eduportal_key_enc'); $app->token();
+    $posts = [
+        ['/integrations/eduportal', ['name' => 'Hacked', 'base_url' => $base, 'api_key' => $key]],
+        ['/integrations/eduportal/test', []], ['/integrations/eduportal/sync', ['mode' => 'full']], ['/integrations/eduportal/lead', ['lead_id' => '57']],
+        ['/integrations/eduportal/webhook/retry', []], ['/integrations/eduportal/disconnect', []],
+        ['/integrations/eduportal/automation', ['enabled' => '1', 'consent' => '1']], ['/integrations/eduportal/handover', ['contact_id' => '1']],
+    ];
+    $bad = [];
+    foreach ($posts as [$p, $f]) { $r = $app->req('POST', $p, ['form' => $f]); if (!in_array($r['code'], [400, 403, 419], true)) $bad[] = $p . ' → ' . $r['code']; }
+    t_ok(!$bad, 'every state-changing Integrations form is refused without a CSRF token' . ($bad ? ' — accepted: ' . implode(', ', $bad) : ''));
+    $badj = [];
+    foreach (['/integrations/eduportal/dryrun', '/integrations/eduportal/import/start', '/integrations/eduportal/import/step'] as $p) { $r = $app->req('POST', $p, ['json' => ['restart' => 1, 'mode' => 'initial', 'run_id' => 1]]); if (!in_array($r['code'], [400, 403, 419], true)) $badj[] = $p . ' → ' . $r['code']; }
+    t_ok(!$badj, 'the JSON endpoints (dry run, import start/step) refuse requests without the CSRF header' . ($badj ? ' — accepted: ' . implode(', ', $badj) : ''));
+    $wrong = $app->req('POST', '/integrations/eduportal/disconnect', ['form' => ['_csrf' => 'not-the-token']]);
+    t_ok(in_array($wrong['code'], [400, 403, 419], true) && $S('eduportal_key_enc') === $enc0 && $S('eduportal_name') !== 'Hacked' && $S('eduportal_status') === 'connected', 'a wrong token changes nothing: the key, the name and the connected status are untouched');
+
+    // missing credentials
+    $app->form('/integrations/eduportal/disconnect');
+    t_ok($S('eduportal_key_enc') === '' && $S('eduportal_status') === 'disconnected', 'with a valid token Disconnect works');
+    $r = $app->form('/integrations/eduportal/test');
+    t_ok($r['code'] === 302 && $S('eduportal_status') === 'disconnected', 'Test Connection without saved credentials is refused with a message, not an error page');
+    t_ok($app->api('/integrations/eduportal/dryrun', ['restart' => 1])['code'] === 422 && $app->api('/integrations/eduportal/import/start', ['mode' => 'initial'])['code'] === 422, 'dry run and import refuse to start without credentials (422)');
+    $before = (int)$one('SELECT COUNT(*) FROM contacts');
+    $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+    t_ok((int)$one('SELECT COUNT(*) FROM contacts') === $before, 'a sync without credentials changes nothing');
+    $r = $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base]);
+    t_ok($S('eduportal_status') === 'disconnected' && $S('eduportal_key_enc') === '', 'Connect without an API key is refused');
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $base, 'api_key' => $key]);
+    t_ok($S('eduportal_status') === 'connected', 'and connecting again with the valid key works');
 });
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];

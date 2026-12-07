@@ -44,7 +44,7 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
         </div>
         <div class="card-footer d-flex flex-wrap gap-2 justify-content-end bg-transparent">
           <button class="btn btn-outline-primary" type="submit" formaction="<?= url('/integrations/eduportal/test') ?>"><i class="fa-solid fa-plug-circle-bolt"></i> Test Connection</button>
-          <button class="btn btn-success" type="submit"><i class="fa-solid fa-floppy-disk"></i> Save Configuration</button>
+          <button class="btn btn-success" type="submit"><i class="fa-solid fa-plug-circle-check"></i> <?= $c['configured'] ? 'Save &amp; Reconnect' : 'Connect EduPortal' ?></button>
         </div>
       </form>
 
@@ -178,6 +178,10 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
             <dd><?= e($when($c['last_sync_at'])) ?><?php if ($c['last_sync_msg']): ?><div class="small text-muted"><?= e($c['last_sync_msg']) ?></div><?php endif; ?></dd>
             <dt>Imported Leads</dt>
             <dd><?= (int)$c['imported'] ?> <span class="small text-muted">linked to contacts</span><?php if ($c['imported']): ?> · <a class="small" href="<?= url('/contacts?source=eduportal') ?>">View in Contacts</a> · <a class="small" href="<?= url('/inbox?source=eduportal&filter=all') ?>">Inbox</a><?php endif; ?></dd>
+            <dt>Total New Leads Received</dt>
+            <dd><?= (int)($hook['counts']['created'] ?? 0) ?> <span class="small text-muted">via webhook (lead.created)</span></dd>
+            <dt>Failed Sync Count</dt>
+            <dd><?php $failN = (int)$sync['open_failures'] + (int)$hook['counts']['failed']; ?><span class="badge text-bg-<?= $failN ? 'danger' : 'success' ?>"><?= $failN ?></span> <span class="small text-muted"><?= (int)$sync['open_failures'] ?> import · <?= (int)$hook['counts']['failed'] ?> webhook</span></dd>
             <dt>Auto Sync</dt>
             <dd><span class="badge text-bg-<?= $c['auto'] && $c['configured'] ? 'success' : 'secondary' ?>"><?= $c['auto'] && $c['configured'] ? 'On — every 5 min' : 'Off' ?></span></dd>
             <dt>Webhook Status</dt>
@@ -196,7 +200,7 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
         <div class="card-body d-grid gap-2">
           <form method="post" action="<?= url('/integrations/eduportal/sync') ?>" class="m-0" data-confirm="Import every lead from EduPortal into Contacts? Existing contacts are matched by WhatsApp number and never duplicated." data-confirm-title="Sync existing leads" data-confirm-ok="Start sync"><?= csrf_field() ?>
             <input type="hidden" name="mode" value="full">
-            <button class="btn btn-outline-primary w-100" <?= $c['configured'] ? '' : 'disabled' ?>><i class="fa-solid fa-cloud-arrow-down"></i> Sync Existing Leads</button></form>
+            <button class="btn btn-outline-primary w-100" <?= $c['configured'] ? '' : 'disabled' ?>><i class="fa-solid fa-cloud-arrow-down"></i> Import Existing Leads</button></form>
           <form method="post" action="<?= url('/integrations/eduportal/sync') ?>" class="m-0"><?= csrf_field() ?>
             <input type="hidden" name="mode" value="now">
             <button class="btn btn-primary w-100" <?= $c['configured'] ? '' : 'disabled' ?>><i class="fa-solid fa-rotate"></i> Sync Now</button></form>

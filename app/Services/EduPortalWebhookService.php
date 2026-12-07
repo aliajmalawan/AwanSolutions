@@ -130,7 +130,7 @@ final class EduPortalWebhookService
         } catch (\Throwable $e) {
             $msg = mb_substr(redact_secrets($e->getMessage()), 0, 480);
             log_error("eduportal webhook event $id failed (attempt $attempts): $msg");
-            if ($attempts >= self::MAX_ATTEMPTS) self::finish($id, 'failed', null, $msg);
+            if ($attempts >= self::MAX_ATTEMPTS) { self::finish($id, 'failed', null, $msg); AuditService::log('integration.eduportal.webhook_failed', 'settings', null, mb_substr("event #$id gave up after $attempts attempts: " . mask_pii($msg), 0, 300)); }
             else self::finish($id, 'pending', null, $msg, 60 * $attempts * $attempts);
             return false;
         }
@@ -196,7 +196,8 @@ final class EduPortalWebhookService
     public static function counts(): array
     {
         $r = db()->query("SELECT COUNT(*) t, SUM(status IN ('pending','processing')) p, SUM(status='failed') f, SUM(status='processed') d FROM external_webhook_events WHERE source='" . self::SOURCE . "'")->fetch();
-        return ['pending' => (int)$r['p'], 'failed' => (int)$r['f'], 'processed' => (int)$r['d'], 'total' => (int)$r['t']];
+        $n = db()->query("SELECT COUNT(*) FROM external_webhook_events WHERE source='" . self::SOURCE . "' AND event_type='lead.created' AND status='processed'")->fetchColumn();
+        return ['pending' => (int)$r['p'], 'failed' => (int)$r['f'], 'processed' => (int)$r['d'], 'total' => (int)$r['t'], 'created' => (int)$n];
     }
 
     public static function recent(int $limit = 10): array

@@ -268,6 +268,7 @@ final class EduPortalImportService
             $out['message'] = redact_secrets($e->getMessage());
             db()->prepare("UPDATE external_sync_runs SET status='failed', finished_at=?, fetched=?, created=?, linked=?, updated=?, unchanged=?, skipped=?, conflicts=?, failed=?, error_message=? WHERE id=?")
                 ->execute([self::now(), $seen, $out['created'], $out['linked'], $out['updated'], $out['unchanged'], $out['skipped'], $out['conflict'], $out['failed'], mb_substr($out['message'], 0, 300), $runId]);
+            AuditService::log('integration.eduportal.sync_failed', 'settings', null, 'incremental sync failed: ' . mb_substr(mask_pii($out['message']), 0, 250));
             Setting::set(['eduportal_last_sync_msg' => 'Failed: ' . mb_substr($out['message'], 0, 250), 'eduportal_status' => 'error', 'eduportal_status_msg' => mb_substr($out['message'], 0, 300), 'eduportal_checked_at' => self::now()]);
         }
         return $out;
@@ -288,6 +289,8 @@ final class EduPortalImportService
         $pairs = ['eduportal_last_sync_at' => self::now(), 'eduportal_last_sync_msg' => $msg];
         if ($run['mode'] === 'initial') $pairs += ['eduportal_status' => 'connected', 'eduportal_checked_at' => self::now()];
         Setting::set($pairs);
+        AuditService::log('integration.eduportal.import_done', 'settings', null, mb_substr("run #{$run['id']} ({$run['mode']}): " . $msg, 0, 300));
+        if ((int)$run['failed'] > 0) AuditService::log('integration.eduportal.sync_failed', 'settings', null, "run #{$run['id']}: {$run['failed']} lead(s) could not be imported (see failed records)");
     }
 
     private static function halt(array $run, string $status, string $error): array
@@ -295,6 +298,7 @@ final class EduPortalImportService
         $error = mb_substr(redact_secrets($error), 0, 300);
         $at = (int)$run['next_page'];
         db()->prepare('UPDATE external_sync_runs SET status=?, error_message=?, finished_at=NULL, last_heartbeat_at=? WHERE id=?')->execute([$status, $error, self::now(), $run['id']]);
+        AuditService::log('integration.eduportal.sync_failed', 'settings', null, mb_substr("run #{$run['id']} $status at page $at: " . mask_pii($error), 0, 300));
         if ($run['mode'] === 'initial') {
             Setting::set(['eduportal_last_sync_msg' => ($status === 'paused' ? 'Import paused at page ' . $at . ': ' : 'Import stopped at page ' . $at . ': ') . mb_substr($error, 0, 200)]);
             if ($status === 'failed') Setting::set(['eduportal_status' => 'error', 'eduportal_status_msg' => mb_substr($error, 0, 300), 'eduportal_checked_at' => self::now()]);

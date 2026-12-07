@@ -103,3 +103,11 @@ Requires the `credentials.manage` permission.
 ## Additive `lead` field (EduPortal leads)
 
 For contacts that were imported as an EduPortal lead, the `message.received` body also contains `lead`: `{source, source_label, external_lead_id, lead_status, agent_profile, knowledge_key, knowledge, language, languages, details, automation}`. It is omitted for every other contact, so existing workflows are unaffected. See docs/EDUPORTAL.md (Phase 8).
+
+## Optional event: `lead.created` (EduPortal leads)
+
+Off by default (AI automation page → "Also send a lead.created event to n8n", setting `lead_ai_forward_n8n`). When on, and only when the number runs in **AI mode**, a genuinely new EduPortal lead queues ONE `lead.created` event through the normal outbox (same URL, headers, signature, retries) right after the lead's first approved template message opened the conversation. Historical leads, imports, syncs and updates never produce it; the event id is deterministic per lead, so it can never be sent twice.
+
+Body = the usual envelope (`contract_version`, `event_id`, `event_type`, `occurred_at`) + `conversation_id`, `contact_id`, `channel_id`, `phone`, `memory_key`, `contact_name`, and `lead` (same object as on `message.received`: `agent_profile`, `knowledge_key`, `knowledge`, `language`, `details`, …).
+
+Your n8n workflow must handle `lead.created` (e.g. store the lead context under `memory_key`; do not reply to it — the customer has only received the template). A workflow that does not know the event may fail on it, which is why it is opt-in.

@@ -203,6 +203,31 @@ class N8nService
         self::enqueue($eventId, 'message.received', (int)$r['conversation_id'], $messageId, self::envelope($eventId, 'message.received', date('c', strtotime((string)$r['timestamp'])), self::messageBody($r)));
     }
 
+    /**
+     * Queue lead.created for a genuinely NEW external lead, at the moment its first (template) message has opened the conversation.
+     * Additive to contract v1 and OFF unless an admin enabled "forward new leads to n8n" — the n8n workflow must know the event first.
+     * Deterministic event id: a lead can never be forwarded twice.
+     */
+    public static function enqueueLead(int $conversationId, int $contactId, ?int $messageId, string $source, string $externalId): void
+    {
+        try {
+            if (!self::configured() || \App\Models\Setting::get('lead_ai_forward_n8n', '0') !== '1') return;
+            if (!$messageId) return;
+            $st = db()->prepare(self::MSG_SQL); $st->execute([$messageId]);
+            $r = $st->fetch();
+            if (!$r || ($r['automation_mode'] ?? 'rules') !== 'ai') return;                    // only channels wired to the AI agent
+            $lead = LeadAutomationService::contextFor($contactId);
+            if (!$lead) return;
+            $eventId = self::uuidFrom('lead.created|' . $source . '|' . $externalId);
+            self::enqueue($eventId, 'lead.created', $conversationId, $messageId, self::envelope($eventId, 'lead.created', date('c'), [
+                'conversation_id' => $conversationId, 'contact_id' => $contactId, 'channel_id' => (int)$r['channel_id'],
+                'phone' => self::normalizePhone((string)$r['wa_id']), 'memory_key' => self::memoryKey((string)$r['wa_id']), 'contact_name' => $r['contact_name'] ?? null, 'lead' => $lead,
+            ]));
+        } catch (\Throwable $e) {
+            log_error('n8n enqueue (lead) failed: ' . $e->getMessage());
+        }
+    }
+
     /** Queue message.sent_by_agent. ONLY for messages written by a human agent: the AI reply path never calls this and it refuses anything else. */
     public static function enqueueAgentMessage(int $messageId): void
     {

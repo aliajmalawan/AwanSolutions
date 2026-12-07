@@ -146,3 +146,7 @@ Integrations → EduPortal → **Dry run** (`POST /integrations/eduportal/dryrun
 * It uses the same mapping (`EduPortalService::mapLead`) and matching rules as the real import, and test 41 checks that the real import afterwards creates exactly the number of contacts the preview announced.
 * EduPortal does not list archived leads unless asked, so they do not appear in the dry-run counts.
 * Needs migration 013 (reads `external_leads`) like the rest of the integration.
+
+## Automatic new leads → n8n
+
+Webhook `lead.created` → stored, verified, queued → cron worker imports/updates the contact → (if AI automation is on and the lead is genuinely new) the intro template is sent → optionally a `lead.created` event is queued for n8n (docs/N8N.md). When the customer replies, `message.received` carries the same `lead` context. Duplicates are impossible at every step (event id, `lead_followups` UNIQUE, deterministic outbox id). Initial imports, syncs and `lead.updated` never start AI.

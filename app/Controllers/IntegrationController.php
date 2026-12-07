@@ -70,7 +70,7 @@ class IntegrationController
                 'enabled' => Setting::get('lead_ai_enabled', '0') === '1', 'consent' => Setting::get('lead_ai_consent', '0') === '1', 'channel' => $cid,
                 'max_age' => LeadAutomationService::maxAgeHours(), 'business_hours' => Setting::get('lead_ai_business_hours', '1') === '1', 'lang' => LeadAutomationService::defaultLang(),
                 'agent' => Setting::get('lead_ai_agent_eduportal'), 'kkey' => Setting::get('lead_ai_knowledge_key_eduportal'), 'ktext' => Setting::get('lead_ai_knowledge_text_eduportal'),
-                'optout' => Setting::get('lead_ai_optout_keywords'), 'handover' => Setting::get('lead_ai_handover_keywords'), 'since' => Setting::get('lead_ai_since'),
+                'forward' => Setting::get('lead_ai_forward_n8n', '0') === '1', 'optout' => Setting::get('lead_ai_optout_keywords'), 'handover' => Setting::get('lead_ai_handover_keywords'), 'since' => Setting::get('lead_ai_since'),
             ],
         ]);
     }
@@ -126,7 +126,7 @@ class IntegrationController
             'lead_ai_agent_eduportal' => preg_replace('/[^A-Za-z0-9_\-. ]/', '', $clean('agent', 60)),
             'lead_ai_knowledge_key_eduportal' => preg_replace('/[^A-Za-z0-9_\-.]/', '', $clean('kkey', 60)),
             'lead_ai_knowledge_text_eduportal' => $clean('ktext', 4000),
-            'lead_ai_optout_keywords' => $clean('optout', 1000), 'lead_ai_handover_keywords' => $clean('handover', 1000),
+            'lead_ai_forward_n8n' => input('forward_n8n') ? '1' : '0', 'lead_ai_optout_keywords' => $clean('optout', 1000), 'lead_ai_handover_keywords' => $clean('handover', 1000),
         ];
         if ($enable && (!$wasOn || Setting::get('lead_ai_since', '') === '')) $pairs['lead_ai_since'] = date('Y-m-d H:i:s'); // never reaches back to leads imported before this moment
         Setting::set($pairs);
@@ -169,13 +169,29 @@ class IntegrationController
         if ($secret !== '' && !EduPortalWebhookService::validSecret($secret)) $this->fail('The webhook signing secret must be 16–200 visible characters with no spaces. Copy it again from EduPortal → Webhooks.');
 
         $changed = $url !== EduPortalService::baseUrl() || $key !== '';
+        if ($url !== EduPortalService::baseUrl() && $key === '' && EduPortalService::hasKey()) $this->fail('The Base URL changed — enter the API key again so it is only ever sent to the address you confirm.');
+        // Connect = validate + verify against the real API FIRST. Nothing about the connection is stored, and nothing is marked connected, unless it works.
+        $verify = $changed || Setting::get('eduportal_status') !== 'connected';
+        $res = null;
+        if ($verify) {
+            $res = EduPortalService::test($url, $key !== '' ? $key : null);     // persists nothing
+            if (!$res['ok'] && $changed) {
+                AuditService::log('integration.eduportal.connect_failed', 'settings', null, 'EduPortal connection could not be verified; nothing was saved');
+                $this->fail('Could not connect — nothing was saved. ' . $res['message']);
+            }
+        }
         $pairs = ['eduportal_name' => $name, 'eduportal_base_url' => $url, 'eduportal_auto_sync' => input('auto_sync') ? '1' : '0'];
-        if ($changed) $pairs += ['eduportal_status' => 'unknown', 'eduportal_status_msg' => 'Saved — press Test Connection.', 'eduportal_checked_at' => '', 'eduportal_sync_cursor' => ''];
+        if ($res) {
+            $pairs += ['eduportal_status' => $res['ok'] ? 'connected' : 'error', 'eduportal_status_msg' => mb_substr($res['message'], 0, 300), 'eduportal_checked_at' => date('Y-m-d H:i:s')];
+            if ($res['ok'] && Setting::get('eduportal_connected_at') === '' || ($res['ok'] && $changed)) $pairs += ['eduportal_connected_at' => date('Y-m-d H:i:s'), 'eduportal_connected_by' => (string)(int)(auth_user()['id'] ?? 0)];
+            if ($changed) $pairs['eduportal_sync_cursor'] = '';
+        }
         Setting::set($pairs);
         if ($key !== '') EduPortalService::storeKey($key);
         if ($secret !== '') EduPortalWebhookService::storeSecret($secret);
         AuditService::log('integration.eduportal.save', 'settings', null, 'EduPortal configuration saved' . ($key !== '' ? ' (API key replaced)' : '') . ($secret !== '' ? ' (webhook secret replaced)' : ''));   // never the key itself
-        flash('success', 'EduPortal configuration saved.' . ($changed ? ' Press Test Connection to verify it.' : ''));
+        if ($res && !$res['ok']) flash('warning', 'Settings saved, but EduPortal is not reachable right now: ' . $res['message']);
+        else flash('success', $changed ? 'Connected to EduPortal. ' . ($res['message'] ?? '') : 'EduPortal configuration saved.');
         redirect(self::BACK);
     }
 

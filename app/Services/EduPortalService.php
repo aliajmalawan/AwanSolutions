@@ -201,6 +201,7 @@ class EduPortalService
     {
         try { db()->prepare("UPDATE external_sync_runs SET status='cancelled', finished_at=?, error_message='Cancelled — EduPortal was disconnected.' WHERE source=? AND status IN ('running','paused','failed')")->execute([date('Y-m-d H:i:s'), self::SOURCE]); } catch (\Throwable) {}
         Setting::set(['eduportal_key_enc' => '', 'eduportal_key_hint' => '', 'eduportal_auto_sync' => '0', 'eduportal_status' => 'disconnected',
-            'eduportal_status_msg' => '', 'eduportal_checked_at' => '', 'eduportal_sync_cursor' => '']);
+            'eduportal_status_msg' => '', 'eduportal_checked_at' => '', 'eduportal_sync_cursor' => '', 'eduportal_connected_at' => '', 'eduportal_connected_by' => '']);
+        try { LeadAutomationService::cancelAll('integration_disconnected'); EduPortalImportService::dryCancel(); } catch (\Throwable) { }   // stop what is queued; imported leads and contacts stay
     }
 }

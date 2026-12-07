@@ -42,6 +42,9 @@ $stBadge = ['scheduled' => 'info', 'sending' => 'warning', 'sent' => 'success', 
               <div class="form-text">Older leads are never messaged.</div></div>
             <div class="col-md-3"><label class="form-label" for="aiLang">Default language</label>
               <select id="aiLang" name="lang" class="form-select"><?php foreach (\App\Services\LeadAutomationService::LANGS as $k => $n): ?><option value="<?= e($k) ?>" <?= $s['lang'] === $k ? 'selected' : '' ?>><?= e($n) ?></option><?php endforeach; ?></select></div>
+            <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="aiFw" name="forward_n8n" value="1" <?= $s['forward'] ? 'checked' : '' ?>>
+              <label class="form-check-label" for="aiFw">Also send a <code>lead.created</code> event to n8n when a new lead's first message goes out</label>
+              <div class="form-text">Off by default. Turn it on only after your n8n workflow handles the <code>lead.created</code> event (see docs/N8N.md); only for numbers set to AI mode, once per lead.</div></div></div>
             <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="aiBh" name="business_hours" value="1" <?= $s['business_hours'] ? 'checked' : '' ?>>
               <label class="form-check-label" for="aiBh">Only send during business hours (otherwise wait until they open)</label></div></div>
           </div>
