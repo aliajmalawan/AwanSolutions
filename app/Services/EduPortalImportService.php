@@ -349,8 +349,8 @@ final class EduPortalImportService
             if ($last) { $st['status'] = 'completed'; $st['finished_at'] = date('c'); break; }
             if (microtime(true) - $t0 >= $budget) break;
         }
-        self::drySave($st);
-        if ($st['status'] === 'completed') Setting::set(['eduportal_dryrun' => json_encode(self::dryView($st), JSON_UNESCAPED_UNICODE)]);
+        if ($st['status'] === 'completed') { Setting::set(['eduportal_dryrun' => json_encode(self::dryView($st), JSON_UNESCAPED_UNICODE)]); self::dryCancel(); }   // the working file holds phone numbers: remove it as soon as it is not needed
+        else self::drySave($st);
         return self::dryView($st);
     }
 

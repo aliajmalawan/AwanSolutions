@@ -137,3 +137,12 @@ Run `php tests/acceptance.php` (creates `awan_solutions_acceptance`, a Graph/Edu
 | AI duplicate prevention | 39 (UNIQUE step, repeated workers, duplicate events) |
 | Human handover | 39 (keyword, button, agent reply, takeover) |
 | Existing inbox functionality | 1–32 plus 38 (source filter, assignment rules unchanged) |
+
+## Dry run (preview before the first import)
+
+Integrations → EduPortal → **Dry run** (`POST /integrations/eduportal/dryrun`, permission `credentials.manage`). It reads every lead page by page (read-only `GET /leads`) and reports what the real initial import would do: new contacts, matches with existing contacts (by normalised phone / e-mail, including two leads with the same number), updates, unchanged, skipped (no WhatsApp number), conflicts (more than one matching contact) and errors, plus a few masked examples (lead id, status, last 3 digits).
+
+* Writes nothing: no contacts, `external_leads`, conversations, messages, sync runs, cursor, notes or follow-ups; sends no WhatsApp message; AI automation is not involved. Progress is kept in `storage/queue/eduportal_dryrun.json` (private); the last finished summary is stored in the setting `eduportal_dryrun` so the page can show it again.
+* It uses the same mapping (`EduPortalService::mapLead`) and matching rules as the real import, and test 41 checks that the real import afterwards creates exactly the number of contacts the preview announced.
+* EduPortal does not list archived leads unless asked, so they do not appear in the dry-run counts.
+* Needs migration 013 (reads `external_leads`) like the rest of the integration.

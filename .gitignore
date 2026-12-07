@@ -9,3 +9,5 @@
 !/storage/logs/.gitkeep
 *.log
 *.lock
+/storage/queue/*
+!/storage/queue/.gitkeep
