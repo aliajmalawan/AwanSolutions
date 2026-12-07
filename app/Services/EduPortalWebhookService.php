@@ -186,6 +186,12 @@ final class EduPortalWebhookService
     }
 
     // ---- status / maintenance -----------------------------------------------------------------------------------------------------
+    public static function tablesReady(): bool
+    {
+        try { return (int)db()->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('external_webhook_events','external_sync_runs','external_sync_failures')")->fetchColumn() === 3; }
+        catch (\Throwable) { return false; }
+    }
+
     /** @return array{pending:int,failed:int,processed:int,total:int} */
     public static function counts(): array
     {

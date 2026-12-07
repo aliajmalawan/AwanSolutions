@@ -9,8 +9,17 @@ class IntegrationController
 {
     private const BACK = '/integrations/eduportal';
 
+    /** Migrations 013–016 missing (code uploaded first): show what to do instead of an error page. */
+    private function pending(): bool
+    {
+        if (\App\Services\LeadImportService::ready() && EduPortalWebhookService::tablesReady() && LeadAutomationService::ready()) return false;
+        view('integrations/migrations_pending', ['title' => 'EduPortal integration', 'active' => 'integrations']);
+        return true;
+    }
+
     public function eduportal(): void
     {
+        if ($this->pending()) return;
         $logs = db()->query("SELECT created_at, method, endpoint, http_status, duration_ms, response_summary FROM api_logs WHERE endpoint LIKE 'eduportal%' ORDER BY id DESC LIMIT 12")->fetchAll();
         view('integrations/eduportal', [
             'title' => 'EduPortal integration', 'active' => 'integrations', 'logs' => $logs,
@@ -28,12 +37,14 @@ class IntegrationController
     // ---- Phase 9: dashboard + logs ----------------------------------------------------------------------------------------------
     public function dashboard(): void
     {
+        if ($this->pending()) return;
         view('integrations/eduportal_dashboard', ['title' => 'EduPortal dashboard', 'active' => 'integrations', 'd' => EduPortalDashboardService::stats(),
             'recent' => EduPortalDashboardService::logs('', true, 1, 8)]);
     }
 
     public function logs(): void
     {
+        if ($this->pending()) return;
         $kind = (string)input('kind'); if (!isset(EduPortalDashboardService::KINDS[$kind])) $kind = '';
         $errors = (string)input('result') === 'errors';
         $r = EduPortalDashboardService::logs($kind, $errors, max(1, (int)input('page')), 25);
@@ -44,6 +55,7 @@ class IntegrationController
     // ---- Phase 8: AI agent automation for imported leads -----------------------------------------------------------------
     public function automation(): void
     {
+        if ($this->pending()) return;
         $channels = array_values(array_filter(Channel::all(allowed_channel_ids()), fn($c) => $c['status'] === 'active'));
         $cid = LeadAutomationService::channelId();
         $templates = $cid ? Template::forChannel($cid) : [];
