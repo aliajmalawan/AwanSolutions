@@ -80,7 +80,7 @@ class LeadImportService
     {
         $ext = (string)$lead['external_id'];
         if ($ext === '' || strlen($ext) > 64) return ['result' => 'skipped', 'contact_id' => null];
-        $hash = hash('sha256', json_encode([$lead['phone'], $lead['email'], $lead['name'], $lead['status'], (bool)$lead['archived'], $lead['block']], JSON_UNESCAPED_UNICODE));
+        $hash = self::hashOf($lead);
         $upd = $lead['external_updated_at'] ? date('Y-m-d H:i:s', (int)strtotime((string)$lead['external_updated_at'])) : null;
 
         return db_transaction(function () use ($source, $integration, $lead, $ext, $hash, $upd) {
@@ -129,6 +129,37 @@ class LeadImportService
 
             return ['result' => $created ? 'created' : ($link ? 'updated' : 'linked'), 'contact_id' => $contactId];
         });
+    }
+
+    public static function hashOf(array $lead): string
+    {
+        return hash('sha256', json_encode([$lead['phone'], $lead['email'], $lead['name'], $lead['status'], (bool)$lead['archived'], $lead['block']], JSON_UNESCAPED_UNICODE));
+    }
+
+    /**
+     * DRY RUN: what import() WOULD do, without a single write (no contact, no link, no notes, no automation).
+     * $pending carries the phones/ids of leads this same dry run already decided to create, so a second lead with the same number is reported
+     * as "linked" (which is what the real import does) instead of a second "created".
+     * @param array<string,int> $pending phone => placeholder id, updated by this call
+     * @return array{result:string,contact_id:?int,matches:int}
+     */
+    public static function preview(string $source, array $lead, array &$pending): array
+    {
+        $ext = (string)$lead['external_id'];
+        if ($ext === '' || strlen($ext) > 64) return ['result' => 'skipped', 'contact_id' => null, 'matches' => 0];
+        $st = db()->prepare('SELECT contact_id, payload_hash FROM external_leads WHERE source=? AND external_id=?');
+        $st->execute([$source, $ext]);
+        $link = $st->fetch() ?: null;
+        if ($link && $link['payload_hash'] === self::hashOf($lead)) return ['result' => 'unchanged', 'contact_id' => (int)$link['contact_id'], 'matches' => 1];
+        if ($lead['archived']) return $link ? ['result' => 'archived', 'contact_id' => (int)$link['contact_id'], 'matches' => 1] : ['result' => 'skipped', 'contact_id' => null, 'matches' => 0];
+        if ($link) return ['result' => 'updated', 'contact_id' => (int)$link['contact_id'], 'matches' => 1];
+        $m = self::findContacts($lead['phone'], $lead['email'], $lead['country_code'] ?? null);
+        if (count($m) > 1) return ['result' => 'conflict', 'contact_id' => null, 'matches' => count($m)];
+        if ($m) return ['result' => 'linked', 'contact_id' => $m[0], 'matches' => 1];
+        if (!$lead['phone']) return ['result' => 'skipped', 'contact_id' => null, 'matches' => 0];
+        if (isset($pending[$lead['phone']])) return ['result' => 'linked', 'contact_id' => null, 'matches' => 1];
+        $pending[$lead['phone']] = 1;
+        return ['result' => 'created', 'contact_id' => null, 'matches' => 0];
     }
 
     /** Add or refresh the marked block, leaving every other character of the notes as it was. */

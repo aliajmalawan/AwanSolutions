@@ -2116,6 +2116,69 @@ $test(40, 'EduPortal dashboard and logs: status, lead / webhook / failure / AI n
 
     t_ok(str_contains($app->get('/integrations/eduportal')['body'], '/integrations/eduportal/dashboard'), 'the integration page links to the dashboard');
 });
+$test(41, 'EduPortal dry run: reads every page, reports what an import would do, writes nothing, sends nothing, matches the real import afterwards', 'auto', function () use ($app, $appBase, $tmp, $mockBase, &$CH, $one, $all, $pdo, $makeAgent, $agentPass, $mock, $mockLog, $sendsSince) {
+    $key = 'ep_live_abcd1234_' . str_repeat('a', 64);
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $mockBase . '/eduportal/api/v1', 'api_key' => $key]);
+    $agent = $makeAgent('Dry Agent', 'agent41@acceptance.test', [$CH[1]['id']]);
+    $ag = new Client($appBase, 'agent41', $tmp); $ag->login('agent41@acceptance.test', $agentPass);
+    $U = '/integrations/eduportal/dryrun';
+    t_ok($ag->api($U, ['restart' => 1])['code'] === 403, 'an agent cannot run a dry run (403)');
+
+    // data: a clean slate of leads, plus existing contacts that some of them match
+    $pdo->exec("DELETE FROM external_leads WHERE source='eduportal'"); $pdo->exec("DELETE FROM lead_followups"); $pdo->exec("DELETE FROM external_sync_runs"); $pdo->exec("DELETE FROM external_sync_failures");
+    $pdo->exec("DELETE FROM settings WHERE skey IN ('eduportal_dryrun','eduportal_sync_cursor')");
+    $pdo->exec("DELETE FROM contacts WHERE wa_id LIKE '92366%'");
+    $pdo->prepare("INSERT INTO contacts (wa_id,name,phone_number) VALUES ('923660000001','Existing One','+923660000001')")->execute();
+    $pdo->prepare("INSERT INTO contacts (wa_id,name,phone_number,email) VALUES ('923660000002','Twin A','+923660000002','twin@example.test')")->execute();
+    $pdo->prepare("INSERT INTO contacts (wa_id,name,email) VALUES ('923660000003','Twin B','twin@example.test')")->execute();
+    $mk = fn(int $id, ?string $wa, array $x = []) => $x + ['id' => $id, 'institute_name' => "Dry Institute $id", 'contact_name' => "Dry Person $id", 'designation' => 'Principal', 'whatsapp_full' => $wa, 'source' => 'website',
+        'status' => 'new', 'archived' => false, 'created_at' => '2026-01-05T09:00:00+05:00', 'updated_at' => '2026-01-05T10:00:00+05:00'];
+    $leads = [];
+    for ($i = 1; $i <= 120; $i++) $leads[] = $mk(5000 + $i, '9236610' . str_pad((string)$i, 5, '0', STR_PAD_LEFT));      // 120 brand-new numbers (2 pages)
+    $leads[] = $mk(5201, '923660000001');                                       // matches an existing contact
+    $leads[] = $mk(5202, '923669990001'); $leads[] = $mk(5203, '923669990001');    // same number twice → second one links to the first
+    $leads[] = $mk(5204, '923669990002', ['archived' => true]);                // archived → skipped
+    $leads[] = $mk(5205, null);                                                // no WhatsApp number → skipped
+    $leads[] = $mk(5206, '923669990003', ['email' => 'twin@example.test']);    // e-mail matches two contacts → conflict
+    $mock('edu_leads', $leads);
+    $snap = fn() => [(int)$one('SELECT COUNT(*) FROM contacts'), (int)$one('SELECT COUNT(*) FROM external_leads'), (int)$one('SELECT COUNT(*) FROM conversations'), (int)$one('SELECT COUNT(*) FROM messages'),
+                     (int)$one('SELECT COUNT(*) FROM lead_followups'), (int)$one('SELECT COUNT(*) FROM external_sync_runs'), (string)$one("SELECT COALESCE(MAX(svalue),'') FROM settings WHERE skey='eduportal_sync_cursor'"),
+                     (string)$one('SELECT GROUP_CONCAT(notes ORDER BY id) FROM contacts')];
+    $before = $snap(); $log0 = count($mockLog());
+
+    // run it page by page (budget 0 = one page per call)
+    $r = $app->api($U, ['restart' => 1, 'budget' => 0]); $first = $r['json']['run'] ?? [];
+    t_ok($r['code'] === 200 && ($first['dry_run'] ?? false) && $first['done'] === false && $first['fetched'] === 100 && $first['percent'] > 0, 'the first call checks one page (100 leads) and reports progress');
+    $run = $first;
+    for ($i = 0; $i < 10 && !$run['done']; $i++) $run = $app->api($U, ['restart' => 0, 'budget' => 0])['json']['run'] ?? $run;
+    $c = $run['counts'] ?? []; fwrite(STDERR, 'DBG ' . json_encode([$run['status'], $run['fetched'], $run['total'], $run['percent'], $c]) . "
+");
+    t_ok($run['status'] === 'completed' && $run['fetched'] === 126 && $run['total'] === 126 && $run['percent'] === 100, 'every page was read (126 leads, 2 pages)');
+    t_ok(($c['created'] ?? -1) === 121 && ($c['linked'] ?? -1) === 2 && ($c['skipped'] ?? -1) === 2 && ($c['conflict'] ?? -1) === 1 && ($c['updated'] ?? -1) === 0 && ($c['failed'] ?? -1) === 0, 'the preview classifies them: 121 new contacts, 2 matched (existing contact + repeated number), 2 skipped (archived, no number), 1 conflict');
+    t_ok($snap() === $before, 'the dry run wrote nothing: no contacts, leads, conversations, messages, follow-ups, sync runs, cursor or notes changed');
+    t_ok(count($sendsSince($log0)) === 0 && $run['messages_sent'] === 0 && $run['ai_triggered'] === 0, 'no WhatsApp message was sent and no AI automation was triggered');
+    $enc = json_encode($run);
+    t_ok(!str_contains($enc, $key) && !str_contains($enc, 'Dry Person') && !str_contains($enc, '923669990001') && !str_contains($enc, 'twin@example.test'), 'the result contains no key, name, e-mail or full phone number');
+    t_ok(str_contains($app->get('/integrations/eduportal')['body'], 'Dry run') && str_contains($app->get('/integrations/eduportal')['body'], '"dry_run":true'), 'the Integrations page shows the Dry run card and remembers the last result');
+
+    // the real import must then do exactly what the preview said
+    $app->form('/integrations/eduportal/sync', ['mode' => 'full']);
+    $real = [(int)$one("SELECT COUNT(*) FROM external_leads WHERE source='eduportal'"), (int)$one('SELECT COUNT(*) FROM contacts') - $before[0]];
+    t_ok($real[0] === 123 && $real[1] === $c['created'] && (int)$one("SELECT COUNT(*) FROM external_leads WHERE external_id IN ('5206','5204','5205')") === 0, 'the real import creates exactly as many contacts as predicted, links the matches, and leaves out the skipped and conflicting leads');
+    t_ok((int)$one('SELECT COUNT(*) FROM lead_followups') === 0 && count($sendsSince($log0)) === 0, 'the real historical import also schedules and sends nothing');
+
+    // dry run again after the import: everything is already known
+    $again = ['done' => false]; $restart = 1;
+    for ($i = 0; $i < 10 && !$again['done']; $i++) { $again = $app->api($U, ['restart' => $restart, 'budget' => 0])['json']['run']; $restart = 0; }
+    $c2 = $again['counts'];
+    t_ok($c2['unchanged'] === 123 && $c2['created'] === 0 && $c2['updated'] === 0, 'a second dry run reports the imported leads as unchanged and nothing new');
+
+    // API failure is reported, not hidden
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $mockBase . '/eduportal/api/v1', 'api_key' => 'ep_live_abcd1234_' . str_repeat('b', 64)]);
+    $bad = $app->api($U, ['restart' => 1, 'budget' => 0])['json']['run'] ?? [];
+    t_ok(($bad['status'] ?? '') === 'failed' && !empty($bad['error']) && !str_contains(json_encode($bad), str_repeat('b', 64)), 'with a wrong API key the dry run stops and says why, without exposing the key');
+    $app->form('/integrations/eduportal', ['name' => 'EduPortal CRM', 'base_url' => $mockBase . '/eduportal/api/v1', 'api_key' => $key]);
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

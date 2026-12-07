@@ -67,6 +67,7 @@ return [
     ['POST', '/integrations/eduportal/test',       [IntegrationController::class, 'eduportalTest'],       $perm('credentials.manage')],
     ['POST', '/integrations/eduportal/sync',       [IntegrationController::class, 'eduportalSync'],       $perm('credentials.manage')],
     ['GET',  '/integrations/eduportal/import/status', [IntegrationController::class, 'importStatus'],     $perm('credentials.manage')],
+    ['POST', '/integrations/eduportal/dryrun',       [IntegrationController::class, 'dryRun'],           $perm('credentials.manage')],
     ['POST', '/integrations/eduportal/import/start',  [IntegrationController::class, 'importStart'],      $perm('credentials.manage')],
     ['POST', '/integrations/eduportal/import/step',   [IntegrationController::class, 'importStep'],       $perm('credentials.manage')],
     ['POST', '/integrations/eduportal/webhook/retry', [IntegrationController::class, 'webhookRetry'],  $perm('credentials.manage')],

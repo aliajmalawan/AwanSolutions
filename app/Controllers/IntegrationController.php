@@ -21,7 +21,7 @@ class IntegrationController
                 'last_webhook_at' => Setting::get('eduportal_last_webhook_at'), 'configured' => EduPortalService::configured(), 'imported' => EduPortalService::importedCount(),
                 'cursor' => Setting::get('eduportal_sync_cursor'),
             ],
-            'sync' => $this->syncState(), 'hook' => $this->hookState(),
+            'sync' => $this->syncState(), 'hook' => $this->hookState(), 'dry' => EduPortalImportService::dryLast(),
         ]);
     }
 
@@ -240,6 +240,20 @@ class IntegrationController
     public function importStatus(): void { json_out(['ok' => true] + $this->syncState()); }
 
     /** Start (or continue) the initial import / a retry pass. restart=1 begins again from page 1. */
+    /** Dry run: one time-boxed slice of a read-only walk through every EduPortal page. Writes nothing to contacts / leads / conversations and sends nothing. */
+    public function dryRun(): void
+    {
+        $this->jsonThrottle('dry', 240);
+        if (!EduPortalService::configured()) json_out(['ok' => false, 'error' => 'Connect EduPortal first (save the Base URL and API key).'], 422);
+        $restart = (bool)input('restart');
+        $budget = 12.0;
+        if (env('APP_ENV') === 'testing' && input('budget') !== null && input('budget') !== '') $budget = (float)max(0, min(60, (int)input('budget')));   // tests only
+        $r = EduPortalImportService::dryRun($restart, $budget);
+        if ($restart) AuditService::log('integration.eduportal.dryrun', 'settings', null, 'Dry run started (read-only, nothing imported)');
+        if (!empty($r['done']) && $r['status'] === 'completed') AuditService::log('integration.eduportal.dryrun', 'settings', null, "Dry run finished: {$r['fetched']} leads checked, {$r['would_import']} would be imported");
+        json_out(['ok' => true, 'run' => $r]);
+    }
+
     public function importStart(): void
     {
         $this->jsonThrottle('start', 20);

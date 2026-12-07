@@ -302,6 +302,81 @@ final class EduPortalImportService
         return self::run((int)$run['id']);
     }
 
+    // ---- dry run (read-only preview of the initial import) -----------------------------------------------------------------------
+    private const DRY_FILE = __DIR__ . '/../../storage/queue/eduportal_dryrun.json';
+    private const DRY_KEYS = ['created', 'linked', 'updated', 'unchanged', 'skipped', 'archived', 'conflict', 'failed'];
+
+    /**
+     * Walk every EduPortal page (read-only GET requests) and report what the real import WOULD do — nothing is written to contacts, external_leads,
+     * sync runs, cursors or automation, and no message is sent. Work is sliced by time so a browser can drive it; state lives in a private file.
+     * @return array<string,mixed> progress / result (never contains names or full phone numbers)
+     */
+    public static function dryRun(bool $restart, float $budget = 12.0): array
+    {
+        $st = $restart ? null : self::dryLoad();
+        if (!$st || ($st['status'] ?? '') === 'completed' || ($st['status'] ?? '') === 'cancelled') {
+            if ($st && !$restart) return self::dryView($st);
+            $st = ['status' => 'running', 'started_at' => date('c'), 'finished_at' => null, 'next_page' => 1, 'pages' => null, 'total' => null, 'fetched' => 0, 'recent_24h' => 0,
+                   'counts' => array_fill_keys(self::DRY_KEYS, 0), 'pending' => [], 'samples' => [], 'error' => null];
+        }
+        $client = EduPortalService::client(); $t0 = microtime(true); $per = 100;
+        while (true) {
+            $page = (int)$st['next_page'];
+            if ($page > self::MAX_PAGES) { $st['status'] = 'failed'; $st['error'] = 'Stopped at the safety limit of ' . self::MAX_PAGES . ' pages.'; break; }
+            try {
+                $r = $client->listLeads(['page' => $page, 'per_page' => $per, 'sort' => 'created_at', 'order' => 'asc']);
+            } catch (\Throwable $e) {
+                $st['status'] = 'failed'; $st['error'] = mb_substr(mask_pii(redact_secrets($e->getMessage())), 0, 300); break;
+            }
+            $rows = $r['data']; $meta = $r['meta'];
+            $st['pages'] = isset($meta['total_pages']) ? (int)$meta['total_pages'] : $st['pages'];
+            $st['total'] = isset($meta['total']) ? (int)$meta['total'] : $st['total'];
+            foreach ($rows as $lead) {
+                if (!is_array($lead)) continue;
+                $st['fetched']++;
+                $id = (int)($lead['id'] ?? 0);
+                if ($id <= 0) { $st['counts']['skipped']++; continue; }
+                if ((int)strtotime((string)($lead['created_at'] ?? '')) > time() - 86400) $st['recent_24h']++;
+                try {
+                    $m = EduPortalService::mapLead($lead);
+                    $p = LeadImportService::preview(self::SOURCE, $m, $st['pending']);
+                } catch (\Throwable) { $st['counts']['failed']++; self::drySample($st, 'failed', $id, null, $lead); continue; }
+                $st['counts'][$p['result']]++;
+                self::drySample($st, $p['result'], $id, $m['phone'], $lead);
+            }
+            $count = count($rows); $st['next_page'] = $page + 1;
+            $last = $count === 0 || ($st['pages'] ? $page >= $st['pages'] : $count < $per);
+            if ($last) { $st['status'] = 'completed'; $st['finished_at'] = date('c'); break; }
+            if (microtime(true) - $t0 >= $budget) break;
+        }
+        self::drySave($st);
+        if ($st['status'] === 'completed') Setting::set(['eduportal_dryrun' => json_encode(self::dryView($st), JSON_UNESCAPED_UNICODE)]);
+        return self::dryView($st);
+    }
+
+    private static function drySample(array &$st, string $kind, int $id, ?string $phone, array $lead): void
+    {
+        if (count($st['samples'][$kind] ?? []) >= 8) return;
+        $st['samples'][$kind][] = ['id' => $id, 'status' => mb_substr((string)($lead['status'] ?? ''), 0, 30), 'phone' => $phone ? '…' . substr($phone, -3) : '—'];
+    }
+
+    public static function dryCancel(): void { @unlink(self::DRY_FILE); }
+    private static function dryLoad(): ?array { $j = @file_get_contents(self::DRY_FILE); $a = $j ? json_decode($j, true) : null; return is_array($a) ? $a : null; }
+    private static function drySave(array $st): void { @file_put_contents(self::DRY_FILE, json_encode($st, JSON_UNESCAPED_UNICODE), LOCK_EX); }
+
+    /** Last finished dry run (what the page shows after a reload), or null. */
+    public static function dryLast(): ?array { $a = json_decode((string)Setting::get('eduportal_dryrun'), true); return is_array($a) ? $a : null; }
+
+    public static function dryView(array $st): array
+    {
+        $pct = $st['status'] === 'completed' ? 100 : ($st['pages'] ? (int)min(99, floor(($st['next_page'] - 1) / max(1, $st['pages']) * 100)) : 0);
+        return ['dry_run' => true, 'status' => $st['status'], 'done' => in_array($st['status'], ['completed', 'failed'], true), 'percent' => $pct, 'started_at' => $st['started_at'], 'finished_at' => $st['finished_at'],
+                'page' => (int)$st['next_page'], 'pages' => $st['pages'], 'total' => $st['total'], 'fetched' => (int)$st['fetched'], 'counts' => $st['counts'], 'recent_24h' => (int)$st['recent_24h'],
+                'samples' => $st['samples'], 'error' => $st['error'],
+                'would_import' => (int)$st['counts']['created'] + (int)$st['counts']['linked'] + (int)$st['counts']['updated'],
+                'messages_sent' => 0, 'ai_triggered' => 0, 'written' => 0];
+    }
+
     // ---- failed records ----------------------------------------------------------------------------------------------------------
     private static function recordFailure(int $runId, string $externalId, ?int $page, string $error): void
     {

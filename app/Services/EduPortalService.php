@@ -148,16 +148,24 @@ class EduPortalService
     /** @return array{result:string,contact_id:?int} */
     public static function importMapped(array $lead, string $origin = 'sync'): array
     {
+        if ((int)($lead['id'] ?? 0) <= 0) return ['result' => 'skipped', 'contact_id' => null];
+        $res = LeadImportService::import(self::SOURCE, self::name(), self::mapLead($lead));
+        LeadAutomationService::onImported($lead, $res, $origin);     // may schedule AI follow-ups for a NEW lead (never for initial / retry / historical)
+        return $res;
+    }
+
+    /** EduPortal Lead (fields exactly as the OpenAPI "Lead" schema defines them) → the neutral shape LeadImportService understands. Shared by the real import and the dry run. */
+    public static function mapLead(array $lead): array
+    {
         $clean = fn($v, int $max) => mb_substr(trim(preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string)$v)), 0, $max);
         $id = (int)($lead['id'] ?? 0);
-        if ($id <= 0) return ['result' => 'skipped', 'contact_id' => null];
         $lines = [];
         foreach ([['Institute', 'institute_name', 150], ['Contact', 'contact_name', 150], ['Designation', 'designation', 100], ['Students', 'student_count', 20],
                   ['Status', 'status', 30], ['Source', 'source', 100]] as [$label, $k, $max]) {
             $v = $clean($lead[$k] ?? '', $max);
             if ($v !== '') $lines[] = "$label: $v";
         }
-        $res = LeadImportService::import(self::SOURCE, self::name(), [
+        return [
             'external_id' => (string)$id,
             'phone' => LeadImportService::normalizePhone($lead['whatsapp_full'] ?? null, $lead['country_code'] ?? null, $lead['whatsapp'] ?? null),
             'email' => LeadImportService::normalizeEmail($lead['email'] ?? null),      // not part of the v1 Lead schema; used only if EduPortal ever sends it
@@ -168,9 +176,7 @@ class EduPortalService
             'external_updated_at' => isset($lead['updated_at']) ? (string)$lead['updated_at'] : null,
             'label' => 'EduPortal lead #' . $id,
             'block' => $lines,
-        ]);
-        LeadAutomationService::onImported($lead, $res, $origin);     // may schedule AI follow-ups for a NEW lead (never for initial / retry / historical)
-        return $res;
+        ];
     }
 
     /** Fetch ONE lead from EduPortal (GET /leads/{id}) and import it. @return array{ok:bool,message:string,result:?string,contact_id:?int} */

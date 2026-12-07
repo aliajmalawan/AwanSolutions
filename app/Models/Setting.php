@@ -42,7 +42,7 @@ class Setting
         // EduPortal integration (Integrations → EduPortal). The API key is stored ONLY encrypted (EncryptionService) and is never rendered or logged.
         'eduportal_name' => 'EduPortal', 'eduportal_base_url' => '', 'eduportal_key_enc' => '', 'eduportal_key_hint' => '',
         'eduportal_auto_sync' => '0', 'eduportal_status' => 'disconnected', 'eduportal_status_msg' => '', 'eduportal_checked_at' => '',
-        'eduportal_last_sync_at' => '', 'eduportal_last_sync_msg' => '', 'eduportal_sync_cursor' => '', 'eduportal_last_webhook_at' => '',
+        'eduportal_last_sync_at' => '', 'eduportal_last_sync_msg' => '', 'eduportal_sync_cursor' => '', 'eduportal_dryrun' => '', 'eduportal_last_webhook_at' => '',
         // AI lead automation (Integrations → EduPortal → AI lead automation). Everything is OFF until an admin confirms consent and switches it on.
         'lead_ai_enabled' => '0', 'lead_ai_since' => '', 'lead_ai_consent' => '0', 'lead_ai_channel_id' => '', 'lead_ai_max_age_hours' => '24', 'lead_ai_business_hours' => '1',
         'lead_ai_default_lang' => 'en', 'lead_ai_schedule' => '[]', 'lead_ai_agent_eduportal' => '', 'lead_ai_knowledge_key_eduportal' => '', 'lead_ai_knowledge_text_eduportal' => '',

@@ -48,6 +48,58 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
         </div>
       </form>
 
+      <!-- dry run -->
+      <div class="card mt-3" id="edDry" data-url="<?= e(url('/integrations/eduportal/dryrun')) ?>">
+        <div class="card-header fw-semibold d-flex justify-content-between align-items-center gap-2"><span>Dry run <span class="text-muted fw-normal">— preview, imports nothing</span></span><span class="badge text-bg-secondary" id="edyBadge">Not run</span></div>
+        <div class="card-body">
+          <p class="small text-muted mb-2">Reads every EduPortal lead and shows what the import <b>would</b> do: new contacts, matches with existing contacts, updates, conflicts and skipped records. It writes <b>no</b> contacts, leads or conversations and sends <b>no</b> WhatsApp message; AI automation is not involved.</p>
+          <div class="progress mb-1" style="height:14px" role="progressbar" aria-label="Dry run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="edyBar" style="width:0%"></div></div>
+          <div class="small text-muted mb-3" id="edyLine">No dry run yet.</div>
+          <div class="edi-grid mb-3" id="edyGrid"></div>
+          <div class="alert alert-warning py-2 small d-none" id="edyError"></div>
+          <div class="small d-none mb-3" id="edySamples"></div>
+          <button type="button" class="btn btn-outline-primary" id="edyRun" <?= $c['configured'] ? '' : 'disabled' ?>><i class="fa-solid fa-magnifying-glass-chart"></i> <span>Run dry run</span></button>
+        </div>
+      </div>
+      <script type="application/json" id="edDryLast"><?= json_encode($dry, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?></script>
+      <script>
+      document.addEventListener('DOMContentLoaded', () => {
+        const root = document.getElementById('edDry'); if (!root || !window.App) return;
+        const $ = id => document.getElementById(id), n = v => v == null ? '—' : Number(v).toLocaleString();
+        const LBL = { created: 'Would create', linked: 'Match existing', updated: 'Would update', unchanged: 'Unchanged', skipped: 'Skipped', archived: 'Archived', conflict: 'Conflicts', failed: 'Errors' };
+        let busy = false;
+        function render(r, live) {
+          const b = $('edyBadge'); const cls = live ? 'primary' : (!r ? 'secondary' : r.status === 'completed' ? 'success' : r.status === 'failed' ? 'danger' : 'warning');
+          b.className = 'badge text-bg-' + cls; b.textContent = live ? 'Running' : (!r ? 'Not run' : r.status === 'completed' ? 'Finished' : r.status === 'failed' ? 'Stopped' : 'Partial');
+          $('edyBar').style.width = (r ? r.percent : 0) + '%'; $('edyBar').className = 'progress-bar' + (live ? ' progress-bar-striped progress-bar-animated' : '') + (r && r.status === 'completed' ? ' bg-success' : '');
+          $('edyLine').textContent = !r ? 'No dry run yet.' : n(r.fetched) + (r.total != null ? ' of ' + n(r.total) : '') + ' leads checked' + (r.pages ? ' — page ' + Math.min(r.page, r.pages) + ' of ' + r.pages : '') + (r.status === 'completed' ? '. Nothing was written, nothing was sent.' : '');
+          const g = $('edyGrid'); g.replaceChildren(...(r ? Object.keys(LBL).map(k => { const d = document.createElement('div'); const bb = document.createElement('b'); bb.textContent = n(r.counts[k]); const sp = document.createElement('span'); sp.textContent = LBL[k]; d.append(bb, sp); return d; }) : []));
+          const er = $('edyError'); er.classList.toggle('d-none', !(r && r.error)); er.textContent = r && r.error ? r.error : '';
+          const sm = $('edySamples'); sm.replaceChildren();
+          if (r && r.status === 'completed') {
+            const p = document.createElement('div'); p.className = 'text-muted'; p.textContent = 'Would import ' + n(r.would_import) + ' lead(s) · ' + n(r.recent_24h) + ' created in the last 24 h · messages sent: 0 · AI triggered: 0 · records written: 0.'; sm.append(p);
+            for (const k of ['conflict', 'skipped', 'created', 'linked']) { const s = (r.samples || {})[k]; if (!s || !s.length) continue; const d = document.createElement('div'); d.className = 'mt-1'; d.textContent = LBL[k] + ' (examples): ' + s.map(x => '#' + x.id + (x.status ? ' ' + x.status : '') + ' ' + x.phone).join(', '); sm.append(d); }
+          }
+          sm.classList.toggle('d-none', !(r && r.status === 'completed'));
+          $('edyRun').disabled = busy; $('edyRun').querySelector('span').textContent = busy ? 'Running…' : (r && r.status === 'completed' ? 'Run dry run again' : 'Run dry run');
+        }
+        async function run() {
+          busy = true; let restart = 1, r = null;
+          try {
+            for (let i = 0; i < 5000; i++) {
+              const res = await App.api(root.dataset.url, { method: 'POST', json: { restart }, quiet: true }); restart = 0; r = res.run; render(r, true);
+              if (r.done) break;
+            }
+            if (r && r.status === 'completed') App.toast('Dry run finished — nothing was imported.', 'success');
+            else if (r && r.error) App.toast(r.error, 'warning');
+          } catch (e) { App.toast(e.message, 'danger'); }
+          busy = false; render(r, false);
+        }
+        $('edyRun').addEventListener('click', run);
+        render(JSON.parse($('edDryLast').textContent), false);
+      });
+      </script>
+
       <!-- initial synchronization -->
       <div class="card mt-3" id="edImport" data-base="<?= e(url('/integrations/eduportal/import')) ?>">
         <div class="card-header fw-semibold d-flex justify-content-between align-items-center gap-2">
