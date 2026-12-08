@@ -111,7 +111,7 @@ class IntegrationController
             'modes' => N8nService::channelModes(),
             'webhookUrl' => public_url('/webhooks/whatsapp.php'), 'verifyTokenSet' => (string)env('WEBHOOK_VERIFY_TOKEN', '') !== '',
             'isSuper' => (auth_user()['role'] ?? '') === 'super_admin',
-            'appCfg' => ['graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'), 'secret' => $cfg['app_secret'] !== '', 'verify' => $cfg['verify_token'] !== '', 'appId' => $cfg['app_id'] !== ''],
+            'appCfg' => ['graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'), 'secret' => $cfg['app_secret'] !== '', 'verify' => $cfg['verify_token'] !== '', 'appId' => $cfg['app_id'] !== '', 'appIdValue' => (string)$cfg['app_id']],
         ]);
     }
 

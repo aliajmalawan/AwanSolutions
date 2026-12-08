@@ -1,5 +1,5 @@
 <?php
-/** @var array $channels @var array $wabas @var array $modes @var string $webhookUrl @var bool $verifyTokenSet @var bool $isSuper @var array $appCfg */
+/** @var array $channels @var array $wabas @var array $modes @var string $webhookUrl @var bool $verifyTokenSet @var bool $isSuper @var array $appCfg (secret, verify, appId, appIdValue, graph) */
 use App\Models\Channel;
 
 view('layout/header', compact('title', 'active'));
@@ -123,42 +123,77 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
   <?php endif; ?>
 
   <!-- setup -->
-  <div class="int-section-title mt-4"><span>Setup</span></div>
+  <div class="int-section-title mt-4"><span>Webhook &amp; credentials</span></div>
   <div class="row g-3">
-    <div class="col-12 col-lg-6">
+    <div class="col-12 col-xl-7">
       <div class="card ep-card h-100">
-        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-satellite-dish"></i></span><div><div class="ep-ch-t">Webhook setup</div><div class="ep-ch-s">Set once in Meta → WhatsApp → Configuration</div></div></div>
-        <div class="card-body">
-          <div class="wa-field mb-3">
-            <label>Callback URL</label>
-            <div class="wa-val wa-val-box"><code class="wa-url"><?= e($webhookUrl) ?></code><?= $copyBtn($webhookUrl, 'Callback URL') ?></div>
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-satellite-dish"></i></span><div><div class="ep-ch-t">Webhook &amp; app credentials</div><div class="ep-ch-s">Values to paste in Meta for Developers</div></div>
+          <span class="badge text-bg-<?= $appOk ? 'success' : 'danger' ?>"><?= $appOk ? 'Ready' : 'Incomplete' ?></span></div>
+        <div class="wa-creds">
+          <?php
+          $secretRow = function (string $icon, string $label, string $hint, bool $set, string $endpoint, string $what, string $missing) use ($isSuper) { ?>
+          <div class="wa-cred">
+            <span class="wa-cred-ic"><i class="fa-solid <?= $icon ?>"></i></span>
+            <div class="wa-cred-body">
+              <div class="wa-cred-top"><b><?= e($label) ?></b><span class="int-pill pill-<?= $set ? 'ok' : 'bad' ?>"><span class="dot"></span><?= $set ? 'Set' : 'Missing' ?></span></div>
+              <?php if (!$set): ?>
+                <div class="wa-val wa-val-box text-danger"><i class="fa-solid fa-triangle-exclamation"></i> <span><?= $missing ?></span></div>
+              <?php elseif ($isSuper): ?>
+                <div class="wa-val wa-val-box js-secret" data-endpoint="<?= e($endpoint) ?>" data-what="<?= e($what) ?>"><code class="wa-token" data-mask="••••••••••••••••••••">••••••••••••••••••••</code>
+                  <button type="button" class="wa-icon-btn js-tok-show" title="Show <?= e($what) ?>" aria-label="Show <?= e($what) ?>"><i class="fa-regular fa-eye"></i></button>
+                  <button type="button" class="wa-icon-btn js-tok-copy" title="Copy <?= e($what) ?>" aria-label="Copy <?= e($what) ?>"><i class="fa-regular fa-copy"></i></button></div>
+              <?php else: ?>
+                <div class="wa-val wa-val-box"><i class="fa-solid fa-lock text-muted"></i> <span>Configured. Only a Super Admin can view or copy it.</span></div>
+              <?php endif; ?>
+              <div class="wa-cred-hint"><?= $hint ?></div>
+            </div>
           </div>
-          <div class="wa-field">
-            <label>Verify token</label>
-            <?php if (!$verifyTokenSet): ?>
-              <div class="wa-val wa-val-box text-danger"><i class="fa-solid fa-triangle-exclamation"></i> Not configured. Add <code>WEBHOOK_VERIFY_TOKEN</code> to <code>.env</code>, then use the same value in Meta.</div>
-            <?php elseif ($isSuper): ?>
-              <div class="wa-val wa-val-box" id="waVt"><code class="wa-token" data-mask="••••••••••••••••">••••••••••••••••</code>
-                <button type="button" class="wa-icon-btn" id="waVtShow" title="Show verify token" aria-label="Show verify token"><i class="fa-regular fa-eye"></i></button>
-                <button type="button" class="wa-icon-btn" id="waVtCopy" title="Copy verify token" aria-label="Copy verify token"><i class="fa-regular fa-copy"></i></button></div>
-              <div class="form-text">Paste it in Meta's "Verify token" field. Do not add it to the URL.</div>
-            <?php else: ?>
-              <div class="wa-val wa-val-box"><i class="fa-solid fa-circle-check text-success"></i> Configured. Only a Super Admin can view or copy it.</div>
-            <?php endif; ?>
+          <?php }; ?>
+
+          <div class="wa-cred">
+            <span class="wa-cred-ic"><i class="fa-solid fa-link"></i></span>
+            <div class="wa-cred-body">
+              <div class="wa-cred-top"><b>Callback URL</b><span class="int-pill pill-ok"><span class="dot"></span>Public</span></div>
+              <div class="wa-val wa-val-box"><code class="wa-url"><?= e($webhookUrl) ?></code><?= $copyBtn($webhookUrl, 'Callback URL') ?></div>
+              <div class="wa-cred-hint">Meta → WhatsApp → Configuration → <b>Callback URL</b>. One URL serves every number.</div>
+            </div>
+          </div>
+          <?php
+          $secretRow('fa-key', 'Verify token', 'Paste in Meta\'s <b>Verify token</b> field next to the Callback URL. Do not add it to the URL.', $verifyTokenSet, '/channels/verify-token', 'verify token', 'Not configured. Add <code>WEBHOOK_VERIFY_TOKEN</code> to <code>.env</code>.');
+          $secretRow('fa-signature', 'App Secret', 'Meta → App settings → Basic → <b>App secret</b>. Used to check that every webhook really comes from Meta.', (bool)$appCfg['secret'], '/channels/app-secret', 'App Secret', 'Not configured. Webhooks are rejected until <code>META_APP_SECRET</code> is set in <code>.env</code>.');
+          ?>
+          <div class="wa-cred">
+            <span class="wa-cred-ic"><i class="fa-solid fa-id-badge"></i></span>
+            <div class="wa-cred-body">
+              <div class="wa-cred-top"><b>App ID</b><span class="int-pill pill-<?= $appCfg['appId'] ? 'ok' : 'warn' ?>"><span class="dot"></span><?= $appCfg['appId'] ? 'Set' : 'Optional' ?></span></div>
+              <div class="wa-val wa-val-box"><?php if ($appCfg['appId']): ?><code><?= e($appCfg['appIdValue']) ?></code><?= $copyBtn($appCfg['appIdValue'], 'App ID') ?><?php else: ?><span class="text-muted">Not set. Add <code>META_APP_ID</code> so subscription checks match this app.</span><?php endif; ?></div>
+            </div>
+          </div>
+          <div class="wa-cred">
+            <span class="wa-cred-ic"><i class="fa-solid fa-code-branch"></i></span>
+            <div class="wa-cred-body">
+              <div class="wa-cred-top"><b>Graph API version</b></div>
+              <div class="wa-val wa-val-box"><code><?= e($appCfg['graph']) ?></code></div>
+            </div>
           </div>
         </div>
+        <?php if ($isSuper): ?><div class="wa-cred-foot"><i class="fa-solid fa-shield-halved"></i><span> Secrets are fetched only when you press Show or Copy, hide again after 60 seconds, and every reveal is written to the Audit Log.</span></div><?php endif; ?>
       </div>
     </div>
-    <div class="col-12 col-lg-6">
+
+    <div class="col-12 col-xl-5">
       <div class="card ep-card h-100">
-        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-sliders"></i></span><div><div class="ep-ch-t">Meta app settings</div><div class="ep-ch-s">Server settings in <code>.env</code></div></div>
-          <span class="badge text-bg-<?= $appOk ? 'success' : 'danger' ?>"><?= $appOk ? 'Ready' : 'Incomplete' ?></span></div>
-        <ul class="hc-list wa-hc">
-          <li class="hc-<?= $appCfg['secret'] ? 'ok' : 'bad' ?>"><i class="fa-solid fa-<?= $appCfg['secret'] ? 'circle-check' : 'circle-xmark' ?>"></i><div><b>App Secret</b><span><?= $appCfg['secret'] ? 'Configured. Webhook signatures are checked.' : 'Missing. Webhooks are rejected until WHATSAPP_APP_SECRET is set.' ?></span></div></li>
-          <li class="hc-<?= $appCfg['verify'] ? 'ok' : 'bad' ?>"><i class="fa-solid fa-<?= $appCfg['verify'] ? 'circle-check' : 'circle-xmark' ?>"></i><div><b>Verify token</b><span><?= $appCfg['verify'] ? 'Configured' : 'Missing' ?></span></div></li>
-          <li class="hc-<?= $appCfg['appId'] ? 'ok' : 'warn' ?>"><i class="fa-solid fa-<?= $appCfg['appId'] ? 'circle-check' : 'circle-info' ?>"></i><div><b>App ID</b><span><?= $appCfg['appId'] ? 'Configured. Subscription checks match this app.' : 'Optional. Without it, "subscribed" means any app is subscribed.' ?></span></div></li>
-          <li class="hc-ok"><i class="fa-solid fa-code-branch"></i><div><b>Graph API version</b><span><?= e($appCfg['graph']) ?></span></div></li>
-        </ul>
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-list-check"></i></span><div><div class="ep-ch-t">Connect in Meta</div><div class="ep-ch-s">One-time setup, about 3 minutes</div></div></div>
+        <ol class="wa-steps">
+          <li><b>Open your Meta app</b><span>Meta for Developers → your app → WhatsApp → <b>Configuration</b>.</span></li>
+          <li><b>Add the webhook</b><span>Paste the <b>Callback URL</b> and the <b>Verify token</b>, then press <b>Verify and save</b>.</span></li>
+          <li><b>Subscribe to messages</b><span>Under <b>Webhook fields</b>, turn on <code>messages</code>.</span></li>
+          <li><b>Subscribe the accounts</b><span>Press <b>Subscribe all WABAs</b> at the top of this page, then <b>Test connection</b> on each number.</span></li>
+        </ol>
+        <div class="ep-foot d-flex flex-wrap gap-2">
+          <a class="btn btn-sm btn-primary" target="_blank" rel="noopener" href="https://developers.facebook.com/apps/<?= $appCfg['appId'] ? e(rawurlencode($appCfg['appIdValue'])) . '/' : '' ?>"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open Meta for Developers</a>
+          <a class="btn btn-sm btn-outline-secondary" href="<?= url('/logs/api?endpoint=webhooks/whatsapp') ?>"><i class="fa-solid fa-list"></i> Webhook logs</a>
+        </div>
       </div>
     </div>
 
@@ -196,7 +231,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // secrets: fetched on demand, shown for 60 s, never kept in a variable after that
   function secret(box, fetchIt, what) {
-    const code = box.querySelector('.wa-token'), show = box.querySelector('.js-tok-show, #waVtShow'), cp = box.querySelector('.js-tok-copy, #waVtCopy');
+    const code = box.querySelector('.wa-token'), show = box.querySelector('.js-tok-show'), cp = box.querySelector('.js-tok-copy');
     if (!code || !show) return;
     let timer = null;
     const hide = () => { code.textContent = code.dataset.mask; code.classList.remove('is-shown'); show.innerHTML = '<i class="fa-regular fa-eye"></i>'; show.title = 'Show ' + what; clearTimeout(timer); };
@@ -215,8 +250,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const box = card.querySelector('.wa-field-token .wa-val');
     if (box) secret(box, async () => (await App.api('/channels/access-token', { method: 'POST', json: { id: card.dataset.id } })).token, 'access token');
   });
-  const vt = document.getElementById('waVt');
-  if (vt) secret(vt, async () => (await App.api('/channels/verify-token', { method: 'POST' })).token, 'verify token');
+  document.querySelectorAll('.js-secret').forEach(box => secret(box, async () => (await App.api(box.dataset.endpoint, { method: 'POST' })).token, box.dataset.what));
 
   // test connection
   document.querySelectorAll('.js-test').forEach(btn => btn.addEventListener('click', async () => {

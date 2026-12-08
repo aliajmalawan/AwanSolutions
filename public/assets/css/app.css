@@ -822,3 +822,26 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
   .wa-avatar { width:44px; height:44px; font-size:1.3rem; border-radius:13px; }
   .wa-head-actions { width:100%; margin-left:0; } .wa-head-actions .btn,.wa-head-actions form { flex:1 1 auto; } .wa-head-actions form .btn { width:100%; }
 }
+
+/* WhatsApp: webhook & credentials */
+.wa-creds { display:flex; flex-direction:column; }
+.wa-cred { display:flex; gap:.9rem; padding:1rem 1.25rem; border-top:1px solid #EEF1F6; }
+.wa-cred:first-child { border-top:0; }
+.wa-cred-ic { width:38px; height:38px; flex-shrink:0; border-radius:11px; display:inline-flex; align-items:center; justify-content:center; background:#F1F4FA; color:var(--navy); font-size:.9rem; margin-top:.1rem; }
+.wa-cred-body { flex:1; min-width:0; display:flex; flex-direction:column; gap:.45rem; }
+.wa-cred-top { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
+.wa-cred-top b { color:var(--navy); font-size:.92rem; font-weight:700; }
+.wa-cred-hint { font-size:.78rem; color:var(--muted); line-height:1.45; }
+.wa-cred-hint b { color:#3B4659; font-weight:600; }
+.wa-cred .wa-val-box > span { min-width:0; overflow-wrap:anywhere; }
+.wa-val code.wa-url { white-space:normal; overflow:visible; word-break:break-all; line-height:1.45; }
+.wa-steps { list-style:none; counter-reset:st; margin:0; padding:1rem 1.25rem; display:flex; flex-direction:column; gap:.2rem; }
+.wa-steps li { counter-increment:st; position:relative; padding:0 0 1rem 2.75rem; display:flex; flex-direction:column; gap:.2rem; }
+.wa-steps li::before { content:counter(st); position:absolute; left:0; top:-.1rem; width:30px; height:30px; border-radius:50%; background:var(--gold-grad); color:var(--navy); font-weight:800; font-size:.82rem; display:flex; align-items:center; justify-content:center; box-shadow:var(--shadow-xs); }
+.wa-steps li:not(:last-child)::after { content:''; position:absolute; left:14.5px; top:32px; bottom:2px; width:1px; background:#E2E7F0; }
+.wa-steps li b { color:var(--navy); font-size:.9rem; }
+.wa-steps li span { font-size:.82rem; color:#4A5568; line-height:1.5; }
+.wa-steps li span b { font-size:inherit; font-weight:600; }
+@media (max-width:575.98px) { .wa-cred { padding:.9rem 1rem; gap:.7rem; } .wa-cred-ic { width:32px; height:32px; font-size:.8rem; } .wa-steps { padding:1rem; } }
+.wa-cred-foot { display:flex; align-items:flex-start; gap:.5rem; margin-top:auto; padding:.8rem 1.25rem; border-top:1px solid #EEF1F6; background:#FAFBFD; font-size:.78rem; color:var(--muted); border-radius:0 0 18px 18px; }
+.wa-cred-foot i { color:#16A34A; margin-top:.15rem; }

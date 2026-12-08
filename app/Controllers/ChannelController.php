@@ -103,6 +103,19 @@ class ChannelController
         json_out(['ok' => true, 'token' => $t]);
     }
 
+    /** JSON: the Meta App Secret (META_APP_SECRET), for a Super Admin only. Rate-limited, never cached, always audited. */
+    public function revealAppSecret(): void
+    {
+        $u = auth_user();
+        if (($u['role'] ?? '') !== 'super_admin') json_out(['ok' => false, 'error' => 'Only a Super Admin can reveal the App Secret.'], 403);
+        if (!rate_limit('secret-reveal:' . (int)($u['id'] ?? 0), 12, 60, $wait)) json_out(['ok' => false, 'error' => 'Too many requests, try again in a moment.'], 429);
+        $t = (string)env('META_APP_SECRET', '');
+        if ($t === '') json_out(['ok' => false, 'error' => 'App Secret is not configured (META_APP_SECRET in .env).'], 404);
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0'); header('Pragma: no-cache');
+        AuditService::log('webhook.app_secret_reveal', 'settings', null, 'Super Admin revealed or copied the Meta App Secret');
+        json_out(['ok' => true, 'token' => $t]);
+    }
+
     /** JSON: one channel's Meta access token, decrypted on request for a Super Admin only. Rate-limited, never cached, always audited. */
     public function revealAccessToken(): void
     {
