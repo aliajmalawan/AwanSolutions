@@ -106,12 +106,14 @@ class ConversationService
         }
         if ($filename) $filename = MediaService::safeName($filename, (string)$mime);
 
+        $isCmd = CommandService::isCommand($waId, $type, $body); // admin command from an allow-listed number: run it, never send it to n8n or the rules
+
         $bst = db()->prepare('SELECT last_inbound_at, assigned_agent_id AS agent_id, last_auto_away_at FROM conversations WHERE id=?');
         $bst->execute([$convId]);
         $before = $bst->fetch() ?: [];
 
         // Message + media row + conversation counters are one unit: all stored, or none (a retry then starts clean).
-        $stored = db_transaction(function () use ($convId, $channel, $contactId, $waMsgId, $type, $body, $mediaId, $mime, $filename, $mediaPath, $mediaSize, $ts) {
+        $stored = db_transaction(function () use ($convId, $channel, $contactId, $waMsgId, $type, $body, $mediaId, $mime, $filename, $mediaPath, $mediaSize, $ts, $isCmd) {
             $ins = db()->prepare(
                 'INSERT IGNORE INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,media_id,status,timestamp,sender_type)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?)');
@@ -126,7 +128,7 @@ class ConversationService
                 'UPDATE conversations SET unread_count=unread_count+1, last_inbound_at=?, last_message_at=?, last_message_preview=?,
                         resolved_at=IF(status="closed",NULL,resolved_at), resolved_by_user_id=IF(status="closed",NULL,resolved_by_user_id), status=IF(status="closed","open",status) WHERE id=?')
                 ->execute([$ts, $ts, self::preview($type, $body), $convId]);
-            N8nService::enqueueInbound($mid); // no-op unless n8n is configured AND this channel's automation_mode is 'ai'; never throws
+            if (!$isCmd) N8nService::enqueueInbound($mid); // no-op unless n8n is configured AND this channel's automation_mode is 'ai'; never throws
             return true;
         });
         if (!$stored) return;
@@ -134,6 +136,7 @@ class ConversationService
         RealtimePublisher::publish("conversation.$convId", ['event' => 'message.created', 'direction' => 'in']);
         RealtimePublisher::publish('inbox', ['conversation_id' => $convId, 'channel_id' => (int)$channel['id']]);
 
+        if ($isCmd) { CommandService::run($channel, $waId, $convId, $contactId, (string)$body); return; }
         AutomationService::onInbound($channel, $convId, $waId, $before, $type, $body);
     }
 

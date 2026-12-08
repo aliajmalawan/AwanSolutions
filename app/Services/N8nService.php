@@ -480,7 +480,10 @@ class N8nService
 
         // 3) takeover / mode checks, then the 24-hour window (no reservation is consumed by a refusal)
         if ($why = self::aiAllowed($conv)) return [409, ['ok' => false, 'error' => 'AI reply refused: ' . str_replace('_', ' ', $why), 'reason' => $why]];
-        if (!ConversationService::windowOpen($conv['last_inbound_at'])) return [422, ['ok' => false, 'error' => 'The 24-hour reply window is closed', 'window_closed' => true]];
+        // outside the window the number's "after 24 hours" template carries the text (OutboundService); without one, refuse as before
+        if (!ConversationService::windowOpen($conv['last_inbound_at']) && !OutboundService::fallbackTemplate($channelId)) {
+            return [422, ['ok' => false, 'error' => OutboundService::closedMessage(), 'window_closed' => true]];
+        }
 
         // 4) reserve reply_id (unique) + store the pending AI message — all before anything is sent
         $pdo = db();
@@ -525,11 +528,12 @@ class N8nService
 
         // 6) send through the normal WhatsApp sender
         try {
-            $wamid = Channel::service($channelId)->sendTextMessage((string)$now['wa_id'], $text, $now['last_inbound_at']);
+            $out = OutboundService::sendText($channelId, (string)$now['wa_id'], $text, $now['last_inbound_at'], $now['contact_name'] ?? null);
+            $wamid = $out['wamid'];
         } catch (WindowClosedException $e) {
             $pdo->prepare('DELETE FROM messages WHERE id=? AND status="pending"')->execute([$mid]);
             self::setReply($replyId, 'rejected', null, 'window closed');
-            return [422, ['ok' => false, 'error' => 'The 24-hour reply window is closed', 'window_closed' => true]];
+            return [422, ['ok' => false, 'error' => $e->getMessage(), 'window_closed' => true]];
         } catch (\Throwable $e) {
             ConversationService::markFailed($mid, $e->getMessage());
             self::setReply($replyId, 'failed', null, $e->getMessage());
@@ -539,9 +543,10 @@ class N8nService
 
         // 7) bookkeeping — the customer already has the message, so a failure here must not look like a failed send
         try {
-            db_transaction(function () use ($pdo, $mid, $wamid, $conv, $text, $replyId) {
+            db_transaction(function () use ($pdo, $mid, $wamid, $conv, $out, $replyId) {
                 ConversationService::markSent($mid, $wamid);
-                $pdo->prepare('UPDATE conversations SET last_message_at=NOW(), last_message_preview=? WHERE id=?')->execute([ConversationService::preview('text', $text), $conv['id']]);
+                if ($out['type'] === 'template') $pdo->prepare('UPDATE messages SET message_type="template", message_body=? WHERE id=?')->execute([$out['body'], $mid]);
+                $pdo->prepare('UPDATE conversations SET last_message_at=NOW(), last_message_preview=? WHERE id=?')->execute([ConversationService::preview($out['type'], $out['body']), $conv['id']]);
                 self::setReply($replyId, 'sent', $wamid, null);
             });
         } catch (\Throwable $e) {
@@ -550,12 +555,12 @@ class N8nService
         }
         RealtimePublisher::publish("conversation.$convId", ['event' => 'message.created', 'direction' => 'out']);
         RealtimePublisher::publish('inbox', ['conversation_id' => $convId, 'channel_id' => $channelId]);
-        return [200, ['ok' => true, 'duplicate' => false, 'reply_id' => $replyId, 'conversation_id' => $convId, 'message_id' => $mid, 'wamid' => $wamid]];
+        return [200, ['ok' => true, 'duplicate' => false, 'reply_id' => $replyId, 'conversation_id' => $convId, 'message_id' => $mid, 'wamid' => $wamid, 'sent_as' => $out['type'], 'template' => $out['template']]];
     }
 
     private static function convState(int $convId): ?array
     {
-        $st = db()->prepare('SELECT cv.id, cv.channel_id, cv.contact_id, cv.assigned_agent_id, cv.ai_paused, cv.last_inbound_at, ct.wa_id, ch.automation_mode, ch.is_active
+        $st = db()->prepare('SELECT cv.id, cv.channel_id, cv.contact_id, cv.assigned_agent_id, cv.ai_paused, cv.last_inbound_at, ct.wa_id, ct.name AS contact_name, ch.automation_mode, ch.is_active
                              FROM conversations cv JOIN contacts ct ON ct.id=cv.contact_id JOIN whatsapp_channels ch ON ch.id=cv.channel_id WHERE cv.id=?');
         $st->execute([$convId]);
         return $st->fetch() ?: null;

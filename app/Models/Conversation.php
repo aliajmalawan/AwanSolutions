@@ -82,6 +82,7 @@ class Conversation
             'team_id' => $r['team_id'] ? (int)$r['team_id'] : null,
             'team_name' => $r['team_name'],
             'window_open' => ConversationService::windowOpen($r['last_inbound_at']),
+            'auto_template' => \App\Services\OutboundService::fallbackTemplate((int)$r['channel_id'])['name'] ?? null, // text after 24h goes as this template
             'window_expires' => $r['last_inbound_at'] ? date('c', strtotime($r['last_inbound_at']) + 86400) : null,
         ];
     }

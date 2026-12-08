@@ -68,6 +68,8 @@ return [
     ['GET',  '/integrations/n8n',                  [IntegrationController::class, 'n8n'],                 $perm('credentials.manage')],
     ['GET',  '/integrations/whatsapp',             [IntegrationController::class, 'whatsapp'],            $perm('channels.view')],
     ['POST', '/integrations/whatsapp/app-id',      [IntegrationController::class, 'saveMetaAppId'],       $perm('credentials.manage')],
+    ['POST', '/integrations/whatsapp/fallback',    [IntegrationController::class, 'saveFallbackTemplates'], $perm('credentials.manage')],
+    ['POST', '/integrations/whatsapp/commands',    [IntegrationController::class, 'saveCommandNumbers'],  $perm('credentials.manage')],
     ['GET',  '/integrations/eduportal',            [IntegrationController::class, 'eduportal'],           $perm('credentials.manage')],
     ['POST', '/integrations/eduportal',            [IntegrationController::class, 'eduportalSave'],       $perm('credentials.manage')],
     ['POST', '/integrations/eduportal/test',       [IntegrationController::class, 'eduportalTest'],       $perm('credentials.manage')],

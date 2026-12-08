@@ -109,6 +109,7 @@ class IntegrationController
             'title' => 'WhatsApp Cloud API', 'active' => 'integrations',
             'channels' => Channel::all(allowed_channel_ids()), 'wabas' => Channel::wabaGroups(allowed_channel_ids()),
             'modes' => N8nService::channelModes(), 'n8nOk' => N8nService::configured(),
+            'fallback' => \App\Services\OutboundService::fallbackMap(), 'cmdNumbers' => \App\Services\CommandService::admins(),
             'webhookUrl' => public_url('/webhooks/whatsapp.php'), 'verifyTokenSet' => (string)env('WEBHOOK_VERIFY_TOKEN', '') !== '',
             'isSuper' => (auth_user()['role'] ?? '') === 'super_admin',
             'appCfg' => ['graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'), 'secret' => $cfg['app_secret'] !== '', 'verify' => $cfg['verify_token'] !== '', 'appId' => $cfg['app_id'] !== '', 'appIdValue' => (string)$cfg['app_id'], 'appIdFromEnv' => Setting::get('meta_app_id') === '' && $cfg['app_id'] !== ''],
@@ -127,6 +128,43 @@ class IntegrationController
         Setting::set(['meta_app_id' => $id]);
         AuditService::log('whatsapp.app_id', 'settings', null, $id === '' ? 'Cleared the Meta App ID' : "Meta App ID set to $id" . ($old !== '' ? " (was $old)" : ''));
         flash('success', $id === '' ? 'App ID cleared.' : 'App ID saved. Webhook checks now match this app.');
+        redirect('/integrations/whatsapp');
+    }
+
+    /** POST: per number, the approved template used instead of free text once the 24-hour window is closed (0 = none). */
+    public function saveFallbackTemplates(): void
+    {
+        $map = \App\Services\OutboundService::fallbackMap();
+        $changes = [];
+        foreach ((array)($_POST['tpl'] ?? []) as $ch => $tpl) {
+            $ch = (int)$ch; $tpl = (int)$tpl;
+            if ($ch <= 0 || !Channel::find($ch)) continue;
+            if ($tpl === 0) { if (isset($map[$ch])) { unset($map[$ch]); $changes[] = "#$ch none"; } continue; }
+            $ok = array_filter(\App\Services\OutboundService::candidates($ch), fn($t) => (int)$t['id'] === $tpl);
+            if (!$ok) { flash('danger', 'That template cannot be used: it must be APPROVED and have at least one variable.'); redirect('/integrations/whatsapp'); }
+            if (($map[$ch] ?? 0) !== $tpl) { $map[$ch] = $tpl; $changes[] = "#$ch " . reset($ok)['name']; }
+        }
+        Setting::set(['wa_fallback_templates' => $map ? json_encode($map) : '']);
+        if ($changes) AuditService::log('whatsapp.fallback_template', 'settings', null, 'After-24-hours template: ' . implode(', ', $changes));
+        flash('success', 'Saved. After 24 hours, messages from n8n, the inbox and phone commands now go out with the chosen template.');
+        redirect('/integrations/whatsapp');
+    }
+
+    /** POST: personal numbers allowed to send #send / #help commands to the business numbers. */
+    public function saveCommandNumbers(): void
+    {
+        $raw = preg_split('/[,;\r\n]+/', (string)input('numbers')) ?: [];
+        $nums = [];
+        foreach ($raw as $n) {
+            $d = (string)preg_replace('/\D/', '', $n);
+            if (trim($n) === '') continue;
+            if (strlen($d) < 8 || strlen($d) > 15) { flash('danger', "“{$n}” is not a valid number. Use international format, e.g. 923001234567."); redirect('/integrations/whatsapp'); }
+            $nums[$d] = true;
+        }
+        if (count($nums) > 10) { flash('danger', 'At most 10 command numbers.'); redirect('/integrations/whatsapp'); }
+        Setting::set(['wa_command_numbers' => implode(',', array_keys($nums))]);
+        AuditService::log('whatsapp.command_numbers', 'settings', null, $nums ? 'Command numbers: +' . implode(', +', array_keys($nums)) : 'Phone commands switched off');
+        flash('success', $nums ? 'Saved. These numbers can now send #send commands.' : 'Phone commands are switched off.');
         redirect('/integrations/whatsapp');
     }
 

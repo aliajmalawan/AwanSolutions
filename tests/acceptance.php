@@ -231,7 +231,7 @@ $test(1, 'Admin can log in', 'auto', function () use ($app, $appBase, $tmp, $set
         && $protectedRow === ['name' => 'Protected Super Admin', 'status' => 'active', 'role' => 'super_admin'],
         'no user-management endpoint can edit, deactivate or delete admin@maliksolution.com');
     $agentsPage = $app->get('/agents')['body'];
-    preg_match('/<tr\\b[^>]*>(?:(?!<tr\\b).)*?admin@awansolutions\\.pk.*?<\\/tr>/s', $agentsPage, $protectedHtml);
+    preg_match('/<tr\\b[^>]*>(?:(?!<tr\\b).)*?admin@maliksolution\\.com.*?<\\/tr>/s', $agentsPage, $protectedHtml);
     t_ok(isset($protectedHtml[0]) && !str_contains($protectedHtml[0], 'data-mode="edit')
         && !str_contains($protectedHtml[0], '/agents/delete') && !str_contains($protectedHtml[0], '/agents/toggle')
         && str_contains($protectedHtml[0], 'Protected account'), 'the protected account has no edit, deactivate or delete controls');
@@ -2311,6 +2311,97 @@ $test(44, 'Before migrations 013–016 (code deployed first): the connection for
         $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
     }
     t_ok((int)$one('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (\'external_leads\',\'lead_followups\')') === 2, 'tables restored for the rest of the run');
+});
+// ---------------------------------------------------------------------------------------------------- TEST 45
+$test(45, 'After 24 hours: n8n, inbox and phone #send commands go out inside the number\'s chosen template; commands only from allow-listed numbers', 'auto', function () use ($app, $appBase, $tmp, &$CH, $convId, $customerWrites, $mock, $logCount, $sendsSince, $one, $all, $pdo, $n8nSecret) {
+    $machine = new Client($appBase, 'n8n-machine45', $tmp);
+    $post = fn(array $b) => $machine->req('POST', '/api/n8n/reply', ['raw' => json_encode($b), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    $ch = (int)$CH[1]['id'];
+    $app->form('/channels/automation', ['id' => $ch, 'mode' => 'ai']);
+    $mock('templates', ['waba' => $CH[1]['waba'], 'list' => [
+        ['name' => 'order_update', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'UTILITY', 'components' => [['type' => 'BODY', 'text' => 'Hi {{1}}, your order {{2}} has shipped.']]],
+        ['name' => 'follow_up_msg', 'language' => 'en', 'status' => 'APPROVED', 'category' => 'MARKETING', 'components' => [['type' => 'BODY', 'text' => 'Assalam o Alaikum {{1}}, {{2}}']]],
+        ['name' => 'pending_one', 'language' => 'en', 'status' => 'PENDING', 'category' => 'MARKETING', 'components' => [['type' => 'BODY', 'text' => 'Wait {{1}}']]],
+    ]]);
+    $app->form('/templates/sync', ['channel_id' => $ch]);
+    $tpl = (int)$one("SELECT id FROM message_templates WHERE channel_id=? AND template_name='follow_up_msg'", [$ch]);
+    $pend = (int)$one("SELECT id FROM message_templates WHERE channel_id=? AND template_name='pending_one'", [$ch]);
+    $S = fn(string $k) => (string)$one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+
+    // closed conversation (customer wrote 30 h ago)
+    $phone = '923001114501';
+    $customerWrites($CH[1], $phone, 'Hina', 'old question', 'wamid.T45.H1', time() - 30 * 3600);
+    $cv = $convId($ch, $phone); $contact = (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cv]);
+    $body = fn(string $rid, string $text) => ['reply_id' => $rid, 'conversation_id' => $cv, 'contact_id' => $contact, 'channel_id' => $ch, 'phone' => $phone, 'text' => $text];
+    $m = $logCount();
+    $x = $post($body('t45-before-0001', 'too late'));
+    t_ok($x['code'] === 422 && ($x['json']['window_closed'] ?? false) === true && count($sendsSince($m)) === 0, 'without an after-24-hours template an n8n reply outside the window is still refused (422), nothing sent');
+
+    // settings: only an APPROVED template with a variable is accepted
+    $app->form('/integrations/whatsapp/fallback', ['tpl' => [$ch => $pend]]);
+    t_ok($S('wa_fallback_templates') === '', 'a PENDING template is refused as the after-24-hours template');
+    $app->form('/integrations/whatsapp/fallback', ['tpl' => [$ch => $tpl]]);
+    t_ok((json_decode($S('wa_fallback_templates'), true)[$ch] ?? 0) === $tpl, 'an APPROVED template with a variable is saved for the number');
+    $pg = $app->get('/integrations/whatsapp')['body'];
+    t_ok(str_contains($pg, 'After 24 hours') && str_contains($pg, 'Commands from your phone') && str_contains($pg, 'follow_up_msg'), 'the WhatsApp page shows the 24-hour rule and phone command settings');
+
+    // n8n reply outside the window → template, text in the last variable, new lines flattened
+    $m = $logCount();
+    $x = $post($body('t45-ai-0001', "Your fees are due.\nPlease pay by Friday."));
+    $s = $sendsSince($m);
+    $p = $s[0]['payload']['template'] ?? [];
+    t_ok($x['code'] === 200 && ($x['json']['sent_as'] ?? '') === 'template' && count($s) === 1 && $s[0]['type'] === 'template' && ($p['name'] ?? '') === 'follow_up_msg', 'an n8n reply outside the window is sent as the chosen template');
+    $vals = array_column($p['components'][0]['parameters'] ?? [], 'text');
+    t_ok($vals === ['Hina', 'Your fees are due. Please pay by Friday.'], 'customer name goes in {{1}}, the AI text (new lines flattened) in the last variable');
+    $row = $all('SELECT message_type,message_body,sender_type,status FROM messages WHERE id=?', [$x['json']['message_id'] ?? 0])[0] ?? [];
+    t_ok(($row['message_type'] ?? '') === 'template' && ($row['message_body'] ?? '') === 'Assalam o Alaikum Hina, Your fees are due. Please pay by Friday.' && $row['sender_type'] === 'ai' && $row['status'] === 'sent', 'stored in the inbox as an AI template message with the rendered text');
+
+    // inbox: the agent can type after 24 hours too
+    $j = $app->json('/api/messages?conversation_id=' . $cv);
+    t_ok(($j['conversation']['window_open'] ?? true) === false && ($j['conversation']['auto_template'] ?? '') === 'follow_up_msg', 'the inbox knows the window is closed and which template will carry typed text');
+    $m = $logCount();
+    $r = $app->api('/api/send', ['conversation_id' => $cv, 'text' => 'Agent here, following up']);
+    $s = $sendsSince($m);
+    t_ok($r['code'] === 200 && count($s) === 1 && $s[0]['type'] === 'template' && array_column($s[0]['payload']['template']['components'][0]['parameters'] ?? [], 'text') === ['Hina', 'Agent here, following up'], 'a typed inbox reply outside the window is sent inside the template');
+    $m = $logCount();
+    $customerWrites($CH[1], $phone, 'Hina', 'thanks!', 'wamid.T45.H2');
+    $r = $app->api('/api/send', ['conversation_id' => $cv, 'text' => 'Inside the window again']);
+    $s = array_values(array_filter($sendsSince($m), fn($e) => $e['kind'] === 'message'));
+    t_ok($r['code'] === 200 && count($s) === 1 && $s[0]['type'] === 'text', 'once the customer writes again, normal text is sent (no template)');
+
+    // phone commands
+    $admin = '923001119045'; $target = '923001114502';
+    $app->form('/integrations/whatsapp/commands', ['numbers' => 'abc']);
+    t_ok($S('wa_command_numbers') === '', 'an invalid command number is refused');
+    $m = $logCount();
+    $customerWrites($CH[1], $admin, 'Owner', "#send $target Hello from my phone", 'wamid.T45.C0');
+    t_ok(!array_filter($sendsSince($m), fn($e) => $e['kind'] === 'message' && $e['to'] === $target), 'before the number is allowed, a #send message is just an ordinary inbound message');
+    $app->form('/integrations/whatsapp/commands', ['numbers' => '+92 300 1119045']);
+    t_ok($S('wa_command_numbers') === $admin, 'the admin number is saved digits-only');
+    $m = $logCount();
+    $customerWrites($CH[1], $admin, 'Owner', "#send +$target Hello from my phone", 'wamid.T45.C1');
+    $s = array_values(array_filter($sendsSince($m), fn($e) => $e['kind'] === 'message'));
+    $toTarget = array_values(array_filter($s, fn($e) => $e['to'] === $target)); $toAdmin = array_values(array_filter($s, fn($e) => $e['to'] === $admin));
+    t_ok(count($toTarget) === 1 && $toTarget[0]['type'] === 'template' && array_column($toTarget[0]['payload']['template']['components'][0]['parameters'] ?? [], 'text') === ['Customer', 'Hello from my phone'], 'the command sends the message to the customer (template, since that customer never wrote)');
+    t_ok(count($toAdmin) === 1 && $toAdmin[0]['type'] === 'text' && str_contains($toAdmin[0]['payload']['text']['body'] ?? '', '✓ Sent to +' . $target), 'the admin gets a ✓ confirmation on WhatsApp');
+    $tcv = $convId($ch, $target);
+    t_ok($tcv > 0 && (int)$one('SELECT COUNT(*) FROM messages WHERE conversation_id=? AND direction="out" AND status="sent" AND message_type="template"', [$tcv]) === 1, 'the sent message appears in the customer\'s inbox conversation');
+    $cmdMsg = (int)$one("SELECT id FROM messages WHERE wamid='wamid.T45.C1'");
+    t_ok($cmdMsg > 0 && (int)$one('SELECT COUNT(*) FROM n8n_outbox WHERE message_id=?', [$cmdMsg]) === 0, 'the command itself is never forwarded to n8n / the AI');
+    $m = $logCount();
+    $customerWrites($CH[1], $admin, 'Owner', '#send hello', 'wamid.T45.C2');
+    $s = array_values(array_filter($sendsSince($m), fn($e) => $e['kind'] === 'message'));
+    t_ok(count($s) === 1 && $s[0]['to'] === $admin && str_contains($s[0]['payload']['text']['body'] ?? '', '✗ Format'), 'a malformed command only answers the admin with the correct format');
+    $m = $logCount();
+    $customerWrites($CH[1], $admin, 'Owner', '#help', 'wamid.T45.C3');
+    $s = array_values(array_filter($sendsSince($m), fn($e) => $e['kind'] === 'message'));
+    t_ok(count($s) === 1 && str_contains($s[0]['payload']['text']['body'] ?? '', '#send 923001234567'), '#help answers with the usage');
+    $m = $logCount();
+    $customerWrites($CH[1], '923001119046', 'Stranger', "#send $target spam", 'wamid.T45.C4');
+    t_ok(!array_filter($sendsSince($m), fn($e) => $e['kind'] === 'message' && $e['to'] === $target), 'a #send from a number that is not allow-listed sends nothing to anyone');
+    t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='whatsapp.command_send'") === 1, 'every command send is in the audit log');
+    $app->form('/integrations/whatsapp/commands', ['numbers' => '']);
+    t_ok($S('wa_command_numbers') === '', 'commands can be switched off again');
 });
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];

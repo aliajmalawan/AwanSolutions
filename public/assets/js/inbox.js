@@ -147,13 +147,16 @@
       if (ai.disabled) aib.title = 'AI auto-replies are switched off for all chats (Automation Settings).'; else aib.title = ai.paused ? 'The AI is paused for this chat (a human took over). Click to let the AI answer again.' : 'The AI is answering this chat. Click to take over and pause the AI.';
     }
     $('windowBar').classList.toggle('d-none', c.window_open || !CAP.reply);
-    $('windowSince').textContent = !c.window_open && c.window_expires
-      ? 'The customer last wrote on ' + new Date(new Date(c.window_expires).getTime() - 864e5).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '. ' : '';
-    // Free text and attachments need the 24h window; internal notes never do.
-    $('text').disabled = !(CAP.note || (CAP.reply && c.window_open));
-    $('attachBtn').disabled = !c.window_open; $('sendBtn').disabled = !c.window_open;
+    $('windowSince').textContent = (!c.window_open && c.window_expires
+      ? 'The customer last wrote on ' + new Date(new Date(c.window_expires).getTime() - 864e5).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '. ' : '')
+      + (!c.window_open && c.auto_template ? 'Typed messages go out inside your template “' + c.auto_template + '”. ' : '');
+    // Free text needs the 24h window, unless the number has an "after 24 hours" template; attachments always need it; notes never do.
+    const canText = c.window_open || !!c.auto_template;
+    $('text').disabled = !(CAP.note || (CAP.reply && canText));
+    $('attachBtn').disabled = !c.window_open; $('sendBtn').disabled = !canText;
     $('text').placeholder = !CAP.reply ? 'Add an internal note (the customer never sees it)'
       : c.window_open ? 'Type a message (Enter to send, Shift+Enter for new line)'
+      : c.auto_template ? 'Window closed — your message is sent with the template “' + c.auto_template + '”'
       : 'Reply window closed — send a template, or add an internal note';
   }
 
@@ -312,7 +315,7 @@
       $('text').value = ''; autosize(); st.file = null; clearAttach();
       appendMessages([r.message]); loadList();
     } catch (e) { toast(e.message); pollThread(); }
-    finally { st.sending = false; $('sendBtn').disabled = !(st.conv && st.conv.window_open); }
+    finally { st.sending = false; $('sendBtn').disabled = !(st.conv && (st.conv.window_open || st.conv.auto_template)); }
   }
   async function addNote() {
     const text = $('text').value.trim(); if (!text || !st.conv) return;
@@ -322,7 +325,7 @@
   $('sendBtn').addEventListener('click', send);
   $('noteBtn').addEventListener('click', addNote);
   $('text').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (CAP.reply && st.conv?.window_open) send(); else if (CAP.note) addNote(); }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (CAP.reply && (st.conv?.window_open || st.conv?.auto_template)) send(); else if (CAP.note) addNote(); }
   });
   const autosize = () => { const t = $('text'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; };
   $('text').addEventListener('input', autosize);

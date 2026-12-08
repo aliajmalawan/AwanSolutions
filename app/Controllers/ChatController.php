@@ -139,9 +139,14 @@ class ChatController
         $text = trim((string)$this->body('text'));
         if ($text === '') json_out(['ok' => false, 'error' => 'Message is empty'], 422);
         if (mb_strlen($text) > 4096) json_out(['ok' => false, 'error' => 'Message too long (max 4096 characters)'], 422);
-        $this->requireWindow($conv);
-
         $svc = Channel::service((int)$conv['channel_id']);
+        if (!ConversationService::windowOpen($conv['last_inbound_at'])) { // window closed: the number's "after 24 hours" template carries the text
+            $tpl = \App\Services\OutboundService::fallbackTemplate((int)$conv['channel_id']);
+            if (!$tpl) json_out(['ok' => false, 'error' => 'The 24-hour reply window is closed. Send an approved template, or set an "after 24 hours" template under Integrations → WhatsApp.', 'window_closed' => true], 422);
+            $params = \App\Services\OutboundService::params($tpl, $text, $conv['contact_name'] ?? null);
+            $this->dispatch($conv, 'template', Template::render((string)$tpl['body'], $params), null,
+                fn() => $svc->sendTemplateMessage($conv['wa_id'], $tpl['name'], $tpl['language'], $params, (int)$tpl['param_count']));
+        }
         $this->dispatch($conv, 'text', $text, null, fn() => $svc->sendTextMessage($conv['wa_id'], $text, $conv['last_inbound_at']));
     }
 

@@ -1,5 +1,5 @@
 <?php
-/** @var array $channels @var array $wabas @var array $modes @var string $webhookUrl @var bool $verifyTokenSet @var bool $isSuper @var bool $n8nOk @var array $appCfg (secret, verify, appId, appIdValue, graph) */
+/** @var array $channels @var array $wabas @var array $modes @var string $webhookUrl @var bool $verifyTokenSet @var bool $isSuper @var bool $n8nOk @var array $fallback @var array $cmdNumbers @var array $appCfg (secret, verify, appId, appIdValue, graph) */
 use App\Models\Channel;
 
 view('layout/header', compact('title', 'active'));
@@ -163,6 +163,59 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
   </div>
   <?php if ($isSuper && $channels): ?>
     <p class="wa-note"><i class="fa-solid fa-shield-halved"></i> Tokens are fetched only when you press Show or Copy, hide again after 60 seconds, and every reveal is written to the Audit Log.</p>
+  <?php endif; ?>
+
+  <!-- 24-hour rule + phone commands -->
+  <?php if ($creds && $channels): ?>
+  <div class="int-section-title mt-4"><span>24-hour rule &amp; phone commands</span></div>
+  <div class="row g-3">
+    <div class="col-12 col-xl-7">
+      <form method="post" action="<?= url('/integrations/whatsapp/fallback') ?>" class="card ep-card h-100 m-0"><?= csrf_field() ?>
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-clock-rotate-left"></i></span><div><div class="ep-ch-t">After 24 hours</div><div class="ep-ch-s">Template used when the customer has not written for 24 hours</div></div>
+          <?php $fbOn = count(array_filter($channels, fn($c) => isset($fallback[$c['id']]))); ?><span class="badge text-bg-<?= $fbOn ? 'success' : 'warning' ?>"><?= $fbOn ? 'On' : 'Not set' ?></span></div>
+        <div class="card-body">
+          <div class="wa-rule"><i class="fa-solid fa-circle-info"></i><div>WhatsApp only allows an <b>approved template</b> once 24 hours have passed since the customer's last message. Pick one here and every message from <b>n8n AI</b>, the <b>Inbox</b> and <b>phone commands</b> is sent inside it automatically: your text goes into the template's <b>last variable</b>, the customer's name into any variable before it.</div></div>
+          <?php foreach ($channels as $c): $cands = \App\Services\OutboundService::candidates((int)$c['id']); $cur = $fallback[$c['id']] ?? 0; ?>
+          <div class="wa-fb">
+            <div class="wa-fb-name"><span class="wa-dot" style="--c:<?= e($c['color'] ?: '#25D366') ?>"></span><div class="min-w-0"><b class="text-truncate d-block"><?= e($c['name']) ?></b><small><?= e($c['display_phone'] ?: '') ?></small></div></div>
+            <?php if ($cands): ?>
+            <select name="tpl[<?= (int)$c['id'] ?>]" class="form-select js-fb" aria-label="After-24-hours template for <?= e($c['name']) ?>">
+              <option value="0">None (block messages after 24 hours)</option>
+              <?php foreach ($cands as $t): ?><option value="<?= (int)$t['id'] ?>" data-body="<?= e($t['body']) ?>" data-n="<?= (int)$t['param_count'] ?>"<?= $cur === (int)$t['id'] ? ' selected' : '' ?>><?= e($t['name']) ?> · <?= e($t['language']) ?> · <?= (int)$t['param_count'] ?> var</option><?php endforeach; ?>
+            </select>
+            <div class="wa-fb-preview js-fb-preview"></div>
+            <?php else: ?>
+            <div class="wa-fb-empty"><i class="fa-solid fa-triangle-exclamation"></i> No approved template with a variable for this number yet. <a href="<?= url('/templates') ?>">Create one</a>, e.g. <code>Assalam o Alaikum {{1}}, {{2}}</code>, then press Sync.</div>
+            <?php endif; ?>
+          </div>
+          <?php endforeach; ?>
+        </div>
+        <div class="ep-foot d-flex justify-content-end"><button class="btn btn-primary"><i class="fa-solid fa-check"></i> Save templates</button></div>
+      </form>
+    </div>
+    <div class="col-12 col-xl-5">
+      <form method="post" action="<?= url('/integrations/whatsapp/commands') ?>" class="card ep-card h-100 m-0"><?= csrf_field() ?>
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-terminal"></i></span><div><div class="ep-ch-t">Commands from your phone</div><div class="ep-ch-s">Send messages to customers from your own WhatsApp</div></div>
+          <span class="badge text-bg-<?= $cmdNumbers ? 'success' : 'secondary' ?>"><?= $cmdNumbers ? 'On' : 'Off' ?></span></div>
+        <div class="card-body">
+          <label class="form-label fw-semibold small" for="cmdNums">Your WhatsApp number(s)</label>
+          <input id="cmdNums" name="numbers" class="form-control font-monospace" value="<?= e(implode(', ', $cmdNumbers)) ?>" placeholder="923001234567, 923331234567" autocomplete="off">
+          <div class="form-text mb-3">Only these numbers can give commands. International format, comma separated. Leave empty to switch commands off.</div>
+          <div class="wa-cmd">
+            <div class="wa-cmd-t">From that phone, send this to your business number<?= count($channels) === 1 ? ' <b>' . e($channels[0]['display_phone'] ?? '') . '</b>' : '' ?>:</div>
+            <div class="wa-cmd-line"><code>#send 923001234567 Your message</code><?= $copyBtn('#send 923001234567 ', 'command') ?></div>
+            <div class="wa-cmd-line"><code>#help</code></div>
+            <ul class="wa-cmd-list">
+              <li><i class="fa-solid fa-check"></i>The customer receives it from that business number and it shows in the Inbox.</li>
+              <li><i class="fa-solid fa-check"></i>After 24 hours it goes inside your "After 24 hours" template.</li>
+              <li><i class="fa-solid fa-check"></i>You get a ✓ or ✗ reply on WhatsApp. Commands never reach the AI.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="ep-foot d-flex justify-content-end"><button class="btn btn-primary"><i class="fa-solid fa-check"></i> Save numbers</button></div>
+      </form>
+    </div>
+  </div>
   <?php endif; ?>
 
   <!-- setup -->
@@ -384,6 +437,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // auto-reply: saves as soon as an option is picked
   document.querySelectorAll('.wa-seg').forEach(f => f.addEventListener('change', () => { f.classList.add('is-saving'); f.querySelectorAll('input').forEach(i => i.closest('label').classList.add('disabled')); f.submit(); }));
+
+  // after-24h template preview: shows where the message and the name go
+  document.querySelectorAll('.js-fb').forEach(sel => {
+    const box = sel.parentElement.querySelector('.js-fb-preview');
+    const draw = () => {
+      const o = sel.selectedOptions[0], b = o && o.dataset.body, n = o ? +o.dataset.n : 0;
+      box.textContent = b ? b.replace(/\{\{(\d+)\}\}/g, (m, k) => +k === n ? '‹your message›' : '‹customer name›') : '';
+      box.classList.toggle('d-none', !b);
+    };
+    sel.addEventListener('change', draw); draw();
+  });
 
   // App ID: inline edit
   const aid = document.getElementById('waAppId');

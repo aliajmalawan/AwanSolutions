@@ -903,3 +903,25 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
 .wa-auto-note a { font-weight:600; }
 @media (max-width:1199.98px) { .wa-auto { grid-template-columns:1fr auto; } .wa-auto-note { grid-column:1 / -1; } }
 @media (max-width:575.98px) { .wa-auto { grid-template-columns:1fr; } .wa-seg { display:flex; } .wa-seg-opt { flex:1; } .wa-seg-opt span { justify-content:center; width:100%; padding:.5rem .3rem; font-size:.78rem; } }
+
+/* WhatsApp: 24-hour rule + phone commands */
+.wa-rule { display:flex; gap:.65rem; font-size:.82rem; color:#3B4659; line-height:1.55; background:#F2F6FF; border:1px solid #DCE6FA; border-radius:12px; padding:.75rem .9rem; margin-bottom:1rem; }
+.wa-rule > i { color:#2563EB; margin-top:.2rem; }
+.wa-fb { display:grid; grid-template-columns:minmax(150px,220px) 1fr; gap:.4rem 1rem; align-items:center; padding:.85rem 0; border-top:1px solid #EEF1F6; }
+.wa-fb:first-of-type { border-top:0; }
+.wa-fb-name { display:flex; align-items:center; gap:.6rem; min-width:0; }
+.wa-fb-name b { color:var(--navy); font-size:.9rem; }
+.wa-fb-name small { color:var(--muted); font-size:.76rem; }
+.wa-dot { width:10px; height:10px; border-radius:50%; background:var(--c); flex-shrink:0; box-shadow:0 0 0 3px color-mix(in srgb, var(--c) 20%, transparent); }
+.wa-fb .form-select { border-radius:11px; }
+.wa-fb-preview { grid-column:2; font-size:.8rem; color:#3B4659; background:#F0FDF4; border:1px solid #CDEFD8; border-radius:10px 10px 10px 2px; padding:.5rem .7rem; white-space:pre-wrap; }
+.wa-fb-empty { font-size:.8rem; color:#92400E; background:#FFFBEB; border:1px solid #FDE7B0; border-radius:10px; padding:.55rem .75rem; }
+.wa-fb-empty code { font-size:.76rem; }
+.wa-cmd { background:#F6F8FC; border:1px solid #EBEFF6; border-radius:14px; padding:.9rem 1rem; }
+.wa-cmd-t { font-size:.8rem; color:#3B4659; margin-bottom:.55rem; }
+.wa-cmd-line { display:flex; align-items:center; gap:.5rem; background:#0F1B2D; border-radius:10px; padding:.45rem .5rem .45rem .8rem; margin-bottom:.4rem; }
+.wa-cmd-line code { flex:1; color:#7EE2A8; background:none; font-size:.84rem; }
+.wa-cmd-line .wa-icon-btn { background:rgba(255,255,255,.08); border-color:rgba(255,255,255,.15); color:#fff; }
+.wa-cmd-list { list-style:none; padding:0; margin:.7rem 0 0; display:flex; flex-direction:column; gap:.35rem; font-size:.79rem; color:#4A5568; }
+.wa-cmd-list i { color:#16A34A; margin-right:.45rem; font-size:.72rem; }
+@media (max-width:575.98px) { .wa-fb { grid-template-columns:1fr; } .wa-fb-preview { grid-column:1; } }
