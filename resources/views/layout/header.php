@@ -29,7 +29,7 @@ $sections = [
     ],
     'Configuration' => [
         ['automation','/automation','fa-robot',          'Automation Settings',  'automation.manage'],
-        ['integrations','/integrations/eduportal','fa-diagram-project','Integrations','credentials.manage'],
+        ['integrations','/integrations','fa-diagram-project','Integrations','credentials.manage'],
         ['apilogs',   '/logs/api',  'fa-plug',           'API Logs',             'logs.view'],
         ['auditlogs', '/logs/audit','fa-clipboard-list', 'Audit Logs',           'logs.view'],
         ['system',    '/system',    'fa-gear',           'System Settings',      'system.manage'],

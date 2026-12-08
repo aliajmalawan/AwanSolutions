@@ -5,25 +5,55 @@ $st = $c['status'];
 $badge = ['connected' => ['success', 'Connected', 'fa-circle-check'], 'error' => ['danger', 'Connection problem', 'fa-triangle-exclamation'],
           'unknown' => ['warning', 'Not verified', 'fa-circle-question'], 'disconnected' => ['secondary', 'Disconnected', 'fa-plug-circle-xmark']][$st] ?? ['secondary', 'Disconnected', 'fa-plug-circle-xmark'];
 $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
+$failN = (int)$sync['open_failures'] + (int)$hook['counts']['failed'];
+$host = (string)(parse_url((string)$c['base_url'], PHP_URL_HOST) ?: '');
+$pill = ['success' => 'ok', 'danger' => 'bad', 'warning' => 'warn'][$badge[0]] ?? 'off';
+$autoOn = $c['auto'] && $c['configured'];
 ?>
-<div class="page-pad">
-  <div class="page-head">
-    <div><h1>Integrations <span class="text-muted fw-normal">/ EduPortal</span></h1>
-      <div class="sub">Pull EduPortal leads into Contacts. Credentials are stored encrypted and are never shown again after saving.</div></div>
-    <div class="d-flex gap-2"><a class="btn btn-outline-primary" href="<?= url('/integrations/eduportal/dashboard') ?>"><i class="fa-solid fa-gauge"></i> Dashboard</a><?php if (can('automation.manage')): ?><a class="btn btn-outline-primary" href="<?= url('/integrations/eduportal/automation') ?>"><i class="fa-solid fa-robot"></i> AI automation</a><?php endif; ?>
-    <a class="btn btn-outline-secondary" href="<?= url('/logs/api?endpoint=eduportal') ?>"><i class="fa-solid fa-list"></i> View Logs</a></div>
+<div class="page-pad int-page ep-page">
+  <nav class="int-crumb" aria-label="Breadcrumb"><a href="<?= url('/integrations') ?>"><i class="fa-solid fa-arrow-left"></i> Integrations</a><span>/</span><span aria-current="page"><?= e($c['name']) ?></span></nav>
+
+  <section class="ep-hero">
+    <div class="ep-hero-main">
+      <span class="int-logo tone-gold lg"><i class="fa-solid fa-graduation-cap"></i></span>
+      <div class="min-w-0">
+        <div class="d-flex align-items-center flex-wrap gap-2">
+          <h1><?= e($c['name']) ?></h1>
+          <span class="int-pill pill-<?= $pill ?> on-dark"><span class="dot"></span><?= $badge[1] ?></span>
+        </div>
+        <p>Pull EduPortal leads into Contacts. Credentials are stored encrypted and are never shown again after saving.</p>
+        <div class="ep-hero-meta">
+          <?php if ($host !== ''): ?><span><i class="fa-solid fa-link"></i><?= e($host) ?></span><?php endif; ?>
+          <span><i class="fa-regular fa-clock"></i>Checked <?= e($when($c['checked_at'])) ?></span>
+          <span><i class="fa-solid fa-rotate"></i>Auto sync <?= $autoOn ? 'on · every 5 min' : 'off' ?></span>
+        </div>
+      </div>
+    </div>
+    <div class="ep-hero-actions">
+      <a class="btn btn-hero" href="<?= url('/integrations/eduportal/dashboard') ?>"><i class="fa-solid fa-gauge"></i> Dashboard</a>
+      <?php if (can('automation.manage')): ?><a class="btn btn-hero" href="<?= url('/integrations/eduportal/automation') ?>"><i class="fa-solid fa-robot"></i> AI automation</a><?php endif; ?>
+      <a class="btn btn-hero" href="<?= url('/logs/api?endpoint=eduportal') ?>"><i class="fa-solid fa-list"></i> Logs</a>
+    </div>
+  </section>
+
+  <div class="ep-kpis">
+    <div class="ep-kpi"><span class="ic navy"><i class="fa-solid fa-users"></i></span><div><b><?= number_format((int)$c['imported']) ?></b><span>Imported leads</span></div>
+      <?php if ($c['imported']): ?><a href="<?= url('/contacts?source=eduportal') ?>" class="stretched-link" aria-label="View imported leads in Contacts"></a><?php endif; ?></div>
+    <div class="ep-kpi"><span class="ic green"><i class="fa-solid fa-user-plus"></i></span><div><b><?= number_format((int)($hook['counts']['created'] ?? 0)) ?></b><span>New via webhook</span></div></div>
+    <div class="ep-kpi"><span class="ic <?= $failN ? 'red' : 'green' ?>"><i class="fa-solid fa-<?= $failN ? 'circle-exclamation' : 'shield-halved' ?>"></i></span><div><b><?= $failN ?></b><span>Failed syncs</span></div></div>
+    <div class="ep-kpi"><span class="ic gold"><i class="fa-solid fa-clock-rotate-left"></i></span><div><b class="sm"><?= e($when($c['last_sync_at'])) ?></b><span>Last sync</span></div></div>
   </div>
 
   <?php if ($pm): ?>
-  <div class="alert alert-warning small"><div class="fw-semibold mb-1"><i class="fa-solid fa-database"></i> Database update pending</div>
+  <div class="alert alert-warning small ep-alert"><div class="fw-semibold mb-1"><i class="fa-solid fa-database"></i> Database update pending</div>
     You can already enter the API Base URL and API Key, press <b>Test Connection</b> and <b>Connect EduPortal</b> — these only use the existing settings. Importing leads, the dry run, webhooks and AI automation appear after migrations 013–016 are applied (take a database backup, then run <code>php database/migrate.php</code> on the server).</div>
   <?php endif; ?>
 
-  <div class="row g-3">
+  <div class="row g-3 ep-grid">
     <!-- configuration -->
-    <div class="col-lg-7">
-      <form class="card" method="post" action="<?= url('/integrations/eduportal') ?>" autocomplete="off" id="eduForm"><?= csrf_field() ?>
-        <div class="card-header fw-semibold">Configuration</div>
+    <div class="col-12 col-xl-8 order-2 order-xl-1">
+      <form class="card ep-card" method="post" action="<?= url('/integrations/eduportal') ?>" autocomplete="off" id="eduForm"><?= csrf_field() ?>
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-sliders"></i></span><div><div class="ep-ch-t">Configuration</div><div class="ep-ch-s">API connection, webhook and sync schedule</div></div></div>
         <div class="card-body">
           <div class="row g-3">
             <div class="col-12"><label class="form-label" for="edName">Integration Name</label>
@@ -47,7 +77,7 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
               <div class="form-text">Checks EduPortal for new or changed leads about every 5 minutes (needs the cron worker to run every minute).</div></div></div>
           </div>
         </div>
-        <div class="card-footer d-flex flex-wrap gap-2 justify-content-end bg-transparent">
+        <div class="card-footer ep-foot">
           <button class="btn btn-outline-primary" type="submit" formaction="<?= url('/integrations/eduportal/test') ?>"><i class="fa-solid fa-plug-circle-bolt"></i> Test Connection</button>
           <button class="btn btn-success" type="submit"><i class="fa-solid fa-plug-circle-check"></i> <?= $c['configured'] ? 'Save &amp; Reconnect' : 'Connect EduPortal' ?></button>
         </div>
@@ -55,8 +85,8 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
 
       <?php if (!$pm): ?>
       <!-- dry run -->
-      <div class="card mt-3" id="edDry" data-url="<?= e(url('/integrations/eduportal/dryrun')) ?>">
-        <div class="card-header fw-semibold d-flex justify-content-between align-items-center gap-2"><span>Dry run <span class="text-muted fw-normal">— preview, imports nothing</span></span><span class="badge text-bg-secondary" id="edyBadge">Not run</span></div>
+      <div class="card ep-card mt-3" id="edDry" data-url="<?= e(url('/integrations/eduportal/dryrun')) ?>">
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-flask"></i></span><div><div class="ep-ch-t">Dry run</div><div class="ep-ch-s">Preview only, imports nothing</div></div><span class="badge text-bg-secondary" id="edyBadge">Not run</span></div>
         <div class="card-body">
           <p class="small text-muted mb-2">Reads every EduPortal lead and shows what the import <b>would</b> do: new contacts, matches with existing contacts, updates, conflicts and skipped records. It writes <b>no</b> contacts, leads or conversations and sends <b>no</b> WhatsApp message; AI automation is not involved.</p>
           <div class="progress mb-1" style="height:14px" role="progressbar" aria-label="Dry run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="edyBar" style="width:0%"></div></div>
@@ -107,9 +137,9 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
       </script>
 
       <!-- initial synchronization -->
-      <div class="card mt-3" id="edImport" data-base="<?= e(url('/integrations/eduportal/import')) ?>">
-        <div class="card-header fw-semibold d-flex justify-content-between align-items-center gap-2">
-          <span>Initial import</span><span class="badge text-bg-secondary" id="ediBadge">Not started</span></div>
+      <div class="card ep-card mt-3" id="edImport" data-base="<?= e(url('/integrations/eduportal/import')) ?>">
+        <div class="card-header ep-ch">
+          <span class="ep-ch-ic"><i class="fa-solid fa-cloud-arrow-down"></i></span><div><div class="ep-ch-t">Initial import</div><div class="ep-ch-s">Bring every existing lead into Contacts</div></div><span class="badge text-bg-secondary" id="ediBadge">Not started</span></div>
         <div class="card-body">
           <p class="small text-muted mb-2">Imports every EduPortal lead into Contacts, one page of 100 at a time. You can close this page — the import is saved after every page and continues from where it stopped (here, or automatically when Auto Sync is on).</p>
           <div class="progress mb-1" style="height:14px" role="progressbar" aria-label="Import progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="ediBarWrap"><div class="progress-bar" id="ediBar" style="width:0%"></div></div>
@@ -134,7 +164,7 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
           <div class="px-3 pb-1 fw-semibold small">Failed records <span class="text-muted fw-normal">(the rest of the import was not affected)</span></div>
           <div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Lead ID</th><th>Page</th><th>Error</th><th class="text-end">Tries</th></tr></thead><tbody id="ediFailRows"></tbody></table></div>
         </div>
-        <div class="px-3 pt-3 pb-1 fw-semibold small">Sync history</div>
+        <div class="ep-subhead">Sync history</div>
         <div class="table-responsive"><table class="table table-sm small align-middle mb-0 edi-hist">
           <thead><tr><th>Started</th><th>Type</th><th>Status</th><th class="text-end">Fetched</th><th class="text-end" title="New contacts / matched to existing">New/Linked</th><th class="text-end">Upd.</th><th class="text-end">Fail</th></tr></thead>
           <tbody id="ediHist"><tr><td colspan="7" class="text-muted small p-3">No runs yet.</td></tr></tbody></table></div>
@@ -144,8 +174,8 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
       <?php endif; /* !$pm: dry run + initial import */ ?>
 
       <?php if ($hook['recent']): ?>
-      <div class="card mt-3" id="webhookEvents">
-        <div class="card-header fw-semibold">Recent webhook events</div>
+      <div class="card ep-card mt-3" id="webhookEvents">
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-satellite-dish"></i></span><div><div class="ep-ch-t">Recent webhook events</div><div class="ep-ch-s">Real-time events pushed by EduPortal</div></div></div>
         <div class="table-responsive"><table class="table table-sm small align-middle mb-0">
           <thead><tr><th>Received</th><th>Event</th><th>Status</th><th>Result</th></tr></thead><tbody>
           <?php foreach ($hook['recent'] as $w): $cls = ['processed' => 'success', 'failed' => 'danger', 'ignored' => 'secondary'][$w['status']] ?? 'warning'; ?>
@@ -155,8 +185,8 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
       </div>
       <?php endif; ?>
 
-      <div class="card mt-3" id="logs">
-        <div class="card-header fw-semibold d-flex justify-content-between align-items-center">Recent activity <a class="small" href="<?= url('/logs/api?endpoint=eduportal') ?>">View all</a></div>
+      <div class="card ep-card mt-3" id="logs">
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-wave-square"></i></span><div><div class="ep-ch-t">Recent activity</div><div class="ep-ch-s">Latest API calls to EduPortal</div></div><a class="ms-auto small fw-semibold" href="<?= url('/logs/api?endpoint=eduportal') ?>">View all <i class="fa-solid fa-arrow-right"></i></a></div>
         <div class="table-responsive"><table class="table table-sm align-middle mb-0">
           <thead><tr><th>Time</th><th>Request</th><th>Status</th><th class="text-end">ms</th></tr></thead><tbody>
           <?php foreach ($logs as $l): $bad = $l['http_status'] === null || (int)$l['http_status'] >= 400; ?>
@@ -173,9 +203,11 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
     </div>
 
     <!-- status + actions -->
-    <div class="col-lg-5">
-      <div class="card">
-        <div class="card-header fw-semibold">Status</div>
+    <div class="col-12 col-xl-4 order-1 order-xl-2">
+     <div class="ep-side row g-3">
+      <div class="col-12 col-md-6 col-xl-12 order-md-2 order-xl-2">
+      <div class="card ep-card h-100">
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-heart-pulse"></i></span><div><div class="ep-ch-t">Status</div><div class="ep-ch-s">Live health of this integration</div></div></div>
         <div class="card-body">
           <dl class="edu-status mb-0">
             <dt>Connection Status</dt>
@@ -189,7 +221,7 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
             <dt>Total New Leads Received</dt>
             <dd><?= (int)($hook['counts']['created'] ?? 0) ?> <span class="small text-muted">via webhook (lead.created)</span></dd>
             <dt>Failed Sync Count</dt>
-            <dd><?php $failN = (int)$sync['open_failures'] + (int)$hook['counts']['failed']; ?><span class="badge text-bg-<?= $failN ? 'danger' : 'success' ?>"><?= $failN ?></span> <span class="small text-muted"><?= (int)$sync['open_failures'] ?> import · <?= (int)$hook['counts']['failed'] ?> webhook</span></dd>
+            <dd><span class="badge text-bg-<?= $failN ? 'danger' : 'success' ?>"><?= $failN ?></span> <span class="small text-muted"><?= (int)$sync['open_failures'] ?> import · <?= (int)$hook['counts']['failed'] ?> webhook</span></dd>
             <dt>Auto Sync</dt>
             <dd><span class="badge text-bg-<?= $c['auto'] && $c['configured'] ? 'success' : 'secondary' ?>"><?= $c['auto'] && $c['configured'] ? 'On — every 5 min' : 'Off' ?></span></dd>
             <dt>Webhook Status</dt>
@@ -203,9 +235,11 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
         </div>
       </div>
 
-      <div class="card mt-3">
-        <div class="card-header fw-semibold">Actions</div>
-        <div class="card-body d-grid gap-2">
+      </div>
+      <div class="col-12 col-md-6 col-xl-12 order-md-1 order-xl-1">
+      <div class="card ep-card h-100">
+        <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-bolt"></i></span><div><div class="ep-ch-t">Quick actions</div><div class="ep-ch-s">Sync, import and manage</div></div></div>
+        <div class="card-body d-grid gap-2 ep-actions">
           <?php if (!$pm): ?>
           <form method="post" action="<?= url('/integrations/eduportal/sync') ?>" class="m-0" data-confirm="Import every lead from EduPortal into Contacts? Existing contacts are matched by WhatsApp number and never duplicated." data-confirm-title="Sync existing leads" data-confirm-ok="Start sync"><?= csrf_field() ?>
             <input type="hidden" name="mode" value="full">
@@ -223,7 +257,11 @@ $when = fn($t) => $t !== '' ? fmt_datetime($t) : '—';
             <button class="btn btn-outline-danger w-100" <?= $c['has_key'] ? '' : 'disabled' ?>><i class="fa-solid fa-link-slash"></i> Disconnect</button></form>
         </div>
       </div>
-      <p class="small text-muted mt-3 mb-0">Leads become Contacts (matched by WhatsApp number). Lead details are added to the contact’s notes; no chat is started and no message is sent.</p>
+      </div>
+      <div class="col-12 order-3">
+      <p class="ep-hint mb-0"><i class="fa-solid fa-circle-info"></i> Leads become Contacts (matched by WhatsApp number). Lead details are added to the contact’s notes; no chat is started and no message is sent.</p>
+      </div>
+     </div>
     </div>
   </div>
 </div>

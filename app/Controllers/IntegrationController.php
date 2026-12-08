@@ -31,6 +31,65 @@ class IntegrationController
         return true;
     }
 
+    /** Integrations hub: every integration the inbox supports, connected ones first. Reads state only; never contacts a remote service. */
+    public function index(): void
+    {
+        $pm = $this->migrationsPending();
+        $items = [];
+
+        // EduPortal (lead source)
+        $epStatus = Setting::get('eduportal_status');
+        $epOn = EduPortalService::configured();
+        $epHost = (string)(parse_url(EduPortalService::baseUrl(), PHP_URL_HOST) ?: '');
+        $items[] = [
+            'key' => 'eduportal', 'name' => EduPortalService::name(), 'vendor' => 'EduPortal', 'category' => 'Lead source',
+            'icon' => 'fa-graduation-cap', 'tone' => 'gold', 'href' => '/integrations/eduportal',
+            'desc' => 'Pulls admission leads into Contacts, matched by WhatsApp number, with real-time webhooks and auto sync.',
+            'connected' => $epOn,
+            'state' => !$epOn ? 'off' : ($epStatus === 'connected' ? 'ok' : ($epStatus === 'error' ? 'bad' : 'warn')),
+            'label' => !$epOn ? 'Not connected' : ($epStatus === 'connected' ? 'Connected' : ($epStatus === 'error' ? 'Connection problem' : 'Not verified')),
+            'meta' => $epOn ? array_values(array_filter([
+                $epHost !== '' ? ['fa-link', $epHost] : null,
+                ['fa-users', ($pm ? 0 : EduPortalService::importedCount()) . ' leads imported'],
+                ['fa-rotate', EduPortalService::autoSync() ? 'Auto sync every 5 min' : 'Auto sync off'],
+                Setting::get('eduportal_last_sync_at') !== '' ? ['fa-clock', 'Last sync ' . fmt_datetime(Setting::get('eduportal_last_sync_at'))] : null,
+            ])) : [],
+        ];
+
+        // n8n (AI automation)
+        try { $n = N8nService::status(); } catch (\Throwable) { $n = ['state' => 'bad', 'headline' => 'Status unavailable', 'in_use' => false]; }
+        $nOn = N8nService::configured();
+        $nHost = (string)(parse_url(N8nService::url(), PHP_URL_HOST) ?: '');
+        $items[] = [
+            'key' => 'n8n', 'name' => 'n8n', 'vendor' => 'n8n.io', 'category' => 'AI automation',
+            'icon' => 'fa-diagram-project', 'tone' => 'rose', 'href' => can('channels.view') ? '/channels#n8nCard' : null,
+            'desc' => 'Hands chats to your n8n AI workflows and posts their replies back into the inbox.',
+            'connected' => $nOn,
+            'state' => !$nOn ? 'off' : ($n['state'] === 'ok' ? 'ok' : ($n['state'] === 'bad' ? 'bad' : 'warn')),
+            'label' => !$nOn ? 'Not connected' : ($n['state'] === 'ok' ? 'Active' : ($n['state'] === 'bad' ? 'Needs attention' : 'Connected')),
+            'note' => $nOn ? (string)$n['headline'] : '',
+            'meta' => $nOn && $nHost !== '' ? [['fa-link', $nHost]] : [],
+        ];
+
+        // WhatsApp Cloud API (Meta) — one entry for all numbers
+        $chs = Channel::all(allowed_channel_ids());
+        $active = array_values(array_filter($chs, fn($c) => $c['status'] === 'active'));
+        $apiBad = array_filter($active, fn($c) => in_array($c['api_status'] ?? '', ['error', 'failed', 'invalid'], true));
+        $items[] = [
+            'key' => 'whatsapp', 'name' => 'WhatsApp Cloud API', 'vendor' => 'Meta', 'category' => 'Messaging channel',
+            'icon' => 'fa-whatsapp', 'brand' => true, 'tone' => 'green', 'href' => can('channels.view') ? '/channels' : null,
+            'desc' => 'Sends and receives WhatsApp messages for every business number connected to the inbox.',
+            'connected' => (bool)$active,
+            'state' => !$active ? 'off' : ($apiBad ? 'warn' : 'ok'),
+            'label' => !$active ? 'Not connected' : ($apiBad ? count($apiBad) . ' number(s) need attention' : 'Connected'),
+            'meta' => $active ? array_map(fn($c) => ['fa-phone', $c['name'] . ($c['display_phone'] ? ' · ' . $c['display_phone'] : '')], array_slice($active, 0, 3))
+                + (count($active) > 3 ? [3 => ['fa-ellipsis', '+' . (count($active) - 3) . ' more']] : []) : [],
+        ];
+
+        usort($items, fn($a, $b) => $b['connected'] <=> $a['connected']);
+        view('integrations/index', ['title' => 'Integrations', 'active' => 'integrations', 'items' => $items]);
+    }
+
     public function eduportal(): void
     {
         $pm = $this->migrationsPending();   // limited mode: the connection form, Test Connection and Connect still work (they only use `settings`); import / webhook / dry run need the tables
