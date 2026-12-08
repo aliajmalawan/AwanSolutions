@@ -845,3 +845,35 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
 @media (max-width:575.98px) { .wa-cred { padding:.9rem 1rem; gap:.7rem; } .wa-cred-ic { width:32px; height:32px; font-size:.8rem; } .wa-steps { padding:1rem; } }
 .wa-cred-foot { display:flex; align-items:flex-start; gap:.5rem; margin-top:auto; padding:.8rem 1.25rem; border-top:1px solid #EEF1F6; background:#FAFBFD; font-size:.78rem; color:var(--muted); border-radius:0 0 18px 18px; }
 .wa-cred-foot i { color:#16A34A; margin-top:.15rem; }
+
+/* WhatsApp: add / edit numbers in place */
+.btn-hero-gold { background:var(--gold-grad); color:var(--navy); border-color:transparent; font-weight:700; }
+.btn-hero-gold:hover,.btn-hero-gold:focus-visible { background:#fff; color:var(--navy); }
+.wa-more { width:34px; padding-left:0 !important; padding-right:0 !important; }
+.wa-menu { border-radius:12px; border:1px solid var(--line); box-shadow:var(--shadow-md); padding:.35rem; min-width:190px; }
+.wa-menu .dropdown-item { border-radius:8px; font-size:.86rem; padding:.5rem .7rem; display:flex; align-items:center; gap:.55rem; }
+.wa-menu .dropdown-item i { width:16px; text-align:center; }
+.wa-add { display:flex; align-items:center; gap:1rem; width:100%; text-align:left; padding:1.1rem 1.35rem; border-radius:18px; border:1.5px dashed #CBD4E3; background:#FAFBFD; color:var(--navy); transition:border-color .15s, background .15s, transform .15s var(--ease); }
+.wa-add:hover,.wa-add:focus-visible { border-color:var(--gold); background:#FFFBF0; transform:translateY(-1px); }
+.wa-add-ic { width:44px; height:44px; flex-shrink:0; border-radius:13px; background:var(--gold-grad); color:var(--navy); display:inline-flex; align-items:center; justify-content:center; font-size:1.05rem; box-shadow:var(--shadow-xs); }
+.wa-add b { display:block; font-size:.98rem; }
+.wa-add small { display:block; color:var(--muted); font-size:.82rem; margin-top:.1rem; }
+.wa-modal .modal-content { border:0; border-radius:20px; box-shadow:0 24px 60px rgba(0,28,62,.25); }
+.wa-modal .modal-header { gap:.85rem; padding:1.15rem 1.4rem; border-bottom:1px solid #EEF1F6; }
+.wa-modal .modal-title { font-weight:750; color:var(--navy); margin:0; }
+.wa-modal-sub { font-size:.82rem; color:var(--muted); }
+.wa-modal .modal-body { padding:1.3rem 1.4rem; }
+.wa-modal .modal-footer { padding:.9rem 1.4rem; border-top:1px solid #EEF1F6; background:#FAFBFD; border-radius:0 0 20px 20px; }
+.wa-modal .form-label { font-size:.82rem; font-weight:600; color:#3B4659; }
+.wa-form-sec { display:flex; align-items:center; gap:.7rem; margin-bottom:.9rem; }
+.wa-form-sec > span { width:28px; height:28px; border-radius:50%; background:var(--navy); color:#fff; font-weight:700; font-size:.8rem; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.wa-form-sec b { display:block; color:var(--navy); font-size:.95rem; }
+.wa-form-sec small { display:block; color:var(--muted); font-size:.78rem; }
+.wa-validate { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem; padding:.75rem .9rem; border-radius:12px; background:#F6F8FC; border:1px solid #EBEFF6; }
+.wa-validate #valResult { color:var(--muted); overflow-wrap:anywhere; }
+.int-empty .btn { flex-shrink:0; }
+@media (max-width:575.98px) {
+  .wa-modal .modal-body { padding:1rem; }
+  .wa-modal .modal-footer .btn { flex:1; }
+  .wa-add { padding:1rem; }
+}

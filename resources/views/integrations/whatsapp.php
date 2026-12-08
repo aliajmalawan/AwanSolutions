@@ -4,6 +4,7 @@ use App\Models\Channel;
 
 view('layout/header', compact('title', 'active'));
 $manage = can('channels.manage');
+$creds = can('credentials.manage');
 $apiBadge = ['connected' => ['ok', 'API connected'], 'error' => ['bad', 'API error'], 'unknown' => ['off', 'API not tested']];
 $whBadge = ['subscribed' => ['ok', 'Webhook subscribed'], 'not_subscribed' => ['warn', 'Webhook not subscribed'], 'error' => ['bad', 'Webhook error'], 'unknown' => ['off', 'Webhook not checked']];
 $active = array_values(array_filter($channels, fn($c) => $c['status'] === 'active'));
@@ -39,7 +40,7 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
       <form method="post" action="<?= url('/channels/subscribe-all') ?>" class="m-0"><?= csrf_field() ?><input type="hidden" name="back" value="/integrations/whatsapp">
         <button class="btn btn-hero"><i class="fa-solid fa-tower-broadcast"></i> Subscribe all WABAs</button></form>
       <?php endif; ?>
-      <a class="btn btn-hero" href="<?= url('/channels') ?>"><i class="fa-solid fa-mobile-screen"></i> Add or edit numbers</a>
+      <?php if ($creds): ?><button type="button" class="btn btn-hero btn-hero-gold" data-bs-toggle="modal" data-bs-target="#chModal" data-mode="new"><i class="fa-solid fa-plus"></i> Add number</button><?php endif; ?>
     </div>
   </section>
 
@@ -53,7 +54,7 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
   <!-- numbers: one wide card per number -->
   <div class="int-section-title"><span>Connected numbers</span><small><?= count($channels) ?></small></div>
   <?php if (!$channels): ?>
-    <div class="int-empty mb-4"><i class="fa-solid fa-mobile-screen"></i><div><b>No number connected yet</b><span>Add your first WhatsApp Business number on the <a href="<?= url('/channels') ?>">Channels</a> page.</span></div></div>
+    <div class="int-empty mb-4"><i class="fa-solid fa-mobile-screen"></i><div><b>No number connected yet</b><span>Add your first WhatsApp Business number to start receiving chats.</span></div><?php if ($creds): ?><button type="button" class="btn btn-primary ms-auto" data-bs-toggle="modal" data-bs-target="#chModal" data-mode="new"><i class="fa-solid fa-plus"></i> Add number</button><?php endif; ?></div>
   <?php endif; ?>
   <div class="wa-list">
     <?php foreach ($channels as $c):
@@ -78,6 +79,21 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
           <?php if ($c['waba_id']): ?>
           <form method="post" action="<?= url('/channels/subscribe') ?>" class="m-0"><?= csrf_field() ?><input type="hidden" name="id" value="<?= (int)$c['id'] ?>"><input type="hidden" name="back" value="/integrations/whatsapp">
             <button class="btn btn-sm btn-outline-secondary"><i class="fa-solid fa-tower-broadcast"></i> Subscribe</button></form>
+          <?php endif; ?>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#chModal" data-mode="edit" data-channel='<?= e(json_encode($c)) ?>'><i class="fa-solid fa-pen"></i> Edit</button>
+          <?php if ((!$c['is_default'] && $c['status'] === 'active') || $creds): ?>
+          <div class="dropdown">
+            <button type="button" class="btn btn-sm btn-outline-secondary wa-more" data-bs-toggle="dropdown" aria-expanded="false" aria-label="More actions for <?= e($c['name']) ?>"><i class="fa-solid fa-ellipsis-vertical"></i></button>
+            <div class="dropdown-menu dropdown-menu-end wa-menu">
+              <?php if (!$c['is_default'] && $c['status'] === 'active'): ?>
+              <form method="post" action="<?= url('/channels/default') ?>" class="m-0"><?= csrf_field() ?><input type="hidden" name="id" value="<?= (int)$c['id'] ?>"><input type="hidden" name="back" value="/integrations/whatsapp">
+                <button class="dropdown-item"><i class="fa-regular fa-star"></i> Make default</button></form>
+              <?php endif; if ($creds): ?>
+              <form method="post" action="<?= url('/channels/delete') ?>" class="m-0" data-confirm="The number is disconnected from the inbox. Numbers that already have chats must be set to Inactive (Edit → Status) instead." data-confirm-title="Remove <?= e($c['name']) ?>?" data-confirm-ok="Remove"><?= csrf_field() ?><input type="hidden" name="id" value="<?= (int)$c['id'] ?>"><input type="hidden" name="back" value="/integrations/whatsapp">
+                <button class="dropdown-item text-danger"><i class="fa-regular fa-trash-can"></i> Remove number</button></form>
+              <?php endif; ?>
+            </div>
+          </div>
           <?php endif; ?>
         </div>
         <?php endif; ?>
@@ -117,6 +133,12 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
       <?php if ($c['api_error'] || $c['webhook_error']): ?><div class="wa-err"><i class="fa-solid fa-triangle-exclamation"></i> <?= e($c['api_error'] ?: $c['webhook_error']) ?></div><?php endif; ?>
     </article>
     <?php endforeach; ?>
+    <?php if ($creds && $channels): ?>
+    <button type="button" class="wa-add" data-bs-toggle="modal" data-bs-target="#chModal" data-mode="new">
+      <span class="wa-add-ic"><i class="fa-solid fa-plus"></i></span>
+      <span><b>Add another number</b><small>Connect one more WhatsApp Business number. Every number shares the same webhook.</small></span>
+    </button>
+    <?php endif; ?>
   </div>
   <?php if ($isSuper && $channels): ?>
     <p class="wa-note"><i class="fa-solid fa-shield-halved"></i> Tokens are fetched only when you press Show or Copy, hide again after 60 seconds, and every reveal is written to the Audit Log.</p>
@@ -220,6 +242,48 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
     <?php endif; ?>
   </div>
 </div>
+<?php if ($manage): ?>
+<div class="modal fade wa-modal" id="chModal" tabindex="-1" aria-labelledby="chTitle" aria-hidden="true"><div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable"><form class="modal-content" method="post" id="chForm" autocomplete="off">
+  <?= csrf_field() ?><input type="hidden" name="id"><input type="hidden" name="back" value="/integrations/whatsapp">
+  <div class="modal-header">
+    <span class="int-logo tone-green"><i class="fa-brands fa-whatsapp"></i></span>
+    <div class="min-w-0"><h5 class="modal-title" id="chTitle">Add number</h5><div class="wa-modal-sub" id="chSub">Connect a WhatsApp Business number from Meta</div></div>
+    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+  </div>
+  <div class="modal-body">
+    <div class="wa-form-sec"><span>1</span><div><b>Details</b><small>How the number appears in the inbox</small></div></div>
+    <div class="row g-3 mb-4">
+      <div class="col-md-6"><label class="form-label" for="chName">Number name</label><input id="chName" name="name" class="form-control" required maxlength="100" placeholder="e.g. Sales, Admissions"></div>
+      <div class="col-md-6"><label class="form-label" for="chBiz">Business name</label><input id="chBiz" name="business_name" class="form-control" maxlength="150" placeholder="Display business name"></div>
+      <div class="col-12"><label class="form-label" for="chDesc">Description <span class="text-muted fw-normal">(optional)</span></label><input id="chDesc" name="description" class="form-control" maxlength="500" placeholder="What is this number used for?"></div>
+      <div class="col-6 col-md-3"><label class="form-label" for="chColor">Colour</label><input id="chColor" name="color" type="color" class="form-control form-control-color w-100" value="#25D366"></div>
+      <div class="col-6 col-md-5 d-none" id="statusWrap"><label class="form-label" for="chStatus">Status</label>
+        <select id="chStatus" name="status" class="form-select"><option value="active">Active</option><option value="inactive">Inactive (stops sending, keeps history)</option></select></div>
+    </div>
+    <?php if ($creds): ?>
+    <div class="wa-form-sec"><span>2</span><div><b>Meta credentials</b><small>Meta Business Manager → WhatsApp → API Setup</small></div></div>
+    <div class="row g-3">
+      <div class="col-md-6"><label class="form-label" for="chPid">Phone Number ID</label><input id="chPid" name="phone_number_id" class="form-control font-monospace" required inputmode="numeric" placeholder="15 to 17 digits"></div>
+      <div class="col-md-6"><label class="form-label" for="chWaba">WhatsApp Business Account ID (WABA)</label><input id="chWaba" name="waba_id" class="form-control font-monospace" inputmode="numeric">
+        <div class="form-text">Needed for templates and the webhook subscription.</div></div>
+      <div class="col-md-6"><label class="form-label" for="chMbid">Meta Business ID <span class="text-muted fw-normal">(optional)</span></label><input id="chMbid" name="meta_business_id" class="form-control font-monospace" inputmode="numeric"></div>
+      <div class="col-md-6"><label class="form-label" for="chTok">Access token</label>
+        <div class="input-group"><input id="chTok" name="access_token" type="password" class="form-control font-monospace" autocomplete="new-password">
+          <button type="button" class="btn btn-outline-secondary" id="chTokEye" aria-label="Show typed token"><i class="fa-regular fa-eye"></i></button></div>
+        <div class="form-text" id="tokHelp">Permanent system-user token. Stored encrypted.</div></div>
+      <div class="col-12"><div class="wa-validate"><button type="button" class="btn btn-sm btn-outline-primary" id="btnValidate"><i class="fa-solid fa-shield-halved"></i> Validate with Meta</button>
+        <span class="small" id="valResult">Checks the typed values without saving.</span></div></div>
+    </div>
+    <?php else: ?>
+    <div class="alert alert-light border small mb-0"><i class="fa-solid fa-lock me-1"></i> Meta credentials can only be changed by users with the credentials permission.</div>
+    <?php endif; ?>
+  </div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+    <button class="btn btn-success" id="chSave"><i class="fa-solid fa-check"></i> <span>Save &amp; verify</span></button>
+  </div>
+</form></div></div>
+<?php endif; ?>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
   if (!window.App) return;
@@ -251,6 +315,38 @@ document.addEventListener('DOMContentLoaded', () => {
     if (box) secret(box, async () => (await App.api('/channels/access-token', { method: 'POST', json: { id: card.dataset.id } })).token, 'access token');
   });
   document.querySelectorAll('.js-secret').forEach(box => secret(box, async () => (await App.api(box.dataset.endpoint, { method: 'POST' })).token, box.dataset.what));
+
+  // add / edit number (same form and endpoints as the Channels page; "back" keeps you here)
+  const chModal = document.getElementById('chModal'), chForm = document.getElementById('chForm');
+  if (chModal) {
+    chModal.addEventListener('show.bs.modal', ev => {
+      const b = ev.relatedTarget, edit = !!b && b.dataset.mode === 'edit';
+      chForm.reset();
+      chForm.action = '<?= url('/channels') ?>' + (edit ? '/update' : '');
+      document.getElementById('chTitle').textContent = edit ? 'Edit number' : 'Add number';
+      document.getElementById('chSub').textContent = edit ? 'Change details, status or credentials' : 'Connect a WhatsApp Business number from Meta';
+      document.querySelector('#chSave span').textContent = edit ? 'Save changes' : 'Save & verify';
+      document.getElementById('statusWrap').classList.toggle('d-none', !edit);
+      const vr = document.getElementById('valResult'); if (vr) { vr.className = 'small'; vr.textContent = 'Checks the typed values without saving.'; }
+      if (chForm.access_token) {
+        chForm.access_token.required = !edit; chForm.access_token.type = 'password';
+        document.getElementById('tokHelp').textContent = edit ? 'The stored token stays hidden. Leave blank to keep it, or paste a new one to replace it.' : 'Permanent system-user token. Stored encrypted.';
+      }
+      if (edit) { const c = JSON.parse(b.dataset.channel); for (const k of ['id','name','business_name','description','phone_number_id','waba_id','meta_business_id','color','status']) if (chForm[k]) chForm[k].value = c[k] ?? ''; }
+      else chForm.id.value = '';
+    });
+    chModal.addEventListener('shown.bs.modal', () => chForm.name.focus());
+    chForm.addEventListener('submit', () => { const s = document.getElementById('chSave'); s.disabled = true; s.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Saving and checking with Meta'; });
+    document.getElementById('chTokEye')?.addEventListener('click', e => { const t = chForm.access_token; t.type = t.type === 'password' ? 'text' : 'password'; e.currentTarget.innerHTML = t.type === 'password' ? '<i class="fa-regular fa-eye"></i>' : '<i class="fa-regular fa-eye-slash"></i>'; });
+    document.getElementById('btnValidate')?.addEventListener('click', async () => {
+      const out = document.getElementById('valResult');
+      out.className = 'small text-muted'; out.textContent = 'Checking with Meta…';
+      try {
+        const r = await App.api('/channels/validate', { method: 'POST', json: Object.fromEntries(['id','phone_number_id','waba_id','access_token'].map(k => [k, chForm[k].value])) });
+        out.className = 'small text-success'; out.textContent = '✓ ' + r.message + (r.warning ? ' (' + r.warning + ')' : '');
+      } catch (e) { out.className = 'small text-danger'; out.textContent = '✗ ' + e.message; }
+    });
+  }
 
   // test connection
   document.querySelectorAll('.js-test').forEach(btn => btn.addEventListener('click', async () => {
