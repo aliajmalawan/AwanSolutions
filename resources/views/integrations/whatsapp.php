@@ -188,7 +188,20 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
             <span class="wa-cred-ic"><i class="fa-solid fa-id-badge"></i></span>
             <div class="wa-cred-body">
               <div class="wa-cred-top"><b>App ID</b><span class="int-pill pill-<?= $appCfg['appId'] ? 'ok' : 'warn' ?>"><span class="dot"></span><?= $appCfg['appId'] ? 'Set' : 'Optional' ?></span></div>
-              <div class="wa-val wa-val-box"><?php if ($appCfg['appId']): ?><code><?= e($appCfg['appIdValue']) ?></code><?= $copyBtn($appCfg['appIdValue'], 'App ID') ?><?php else: ?><span class="text-muted">Not set. Add <code>META_APP_ID</code> so subscription checks match this app.</span><?php endif; ?></div>
+              <?php if ($creds): ?>
+              <form method="post" action="<?= url('/integrations/whatsapp/app-id') ?>" class="wa-appid m-0" id="waAppId"><?= csrf_field() ?>
+                <div class="wa-val wa-val-box wa-appid-view<?= $appCfg['appId'] ? '' : ' d-none' ?>"><code><?= e($appCfg['appIdValue']) ?></code><?= $appCfg['appId'] ? $copyBtn($appCfg['appIdValue'], 'App ID') : '' ?>
+                  <button type="button" class="wa-icon-btn js-appid-edit" title="Change App ID" aria-label="Change App ID"><i class="fa-solid fa-pen"></i></button></div>
+                <div class="wa-appid-edit<?= $appCfg['appId'] ? ' d-none' : '' ?>">
+                  <input name="app_id" class="form-control font-monospace" inputmode="numeric" pattern="\d{5,20}" maxlength="20" placeholder="e.g. 1234567890123456" value="<?= e($appCfg['appIdValue']) ?>" aria-label="Meta App ID">
+                  <button class="btn btn-primary"><i class="fa-solid fa-check"></i> Save</button>
+                  <?php if ($appCfg['appId']): ?><button type="button" class="btn btn-light js-appid-cancel">Cancel</button><?php endif; ?>
+                </div>
+              </form>
+              <?php else: ?>
+              <div class="wa-val wa-val-box"><?php if ($appCfg['appId']): ?><code><?= e($appCfg['appIdValue']) ?></code><?= $copyBtn($appCfg['appIdValue'], 'App ID') ?><?php else: ?><span class="text-muted">Not set.</span><?php endif; ?></div>
+              <?php endif; ?>
+              <div class="wa-cred-hint">Meta → App settings → Basic → <b>App ID</b>. Lets the webhook check confirm that <i>this</i> app is subscribed.<?= !empty($appCfg['appIdFromEnv']) ? ' Currently read from <code>.env</code>; saving here overrides it.' : '' ?></div>
             </div>
           </div>
           <div class="wa-cred">
@@ -346,6 +359,14 @@ document.addEventListener('DOMContentLoaded', () => {
         out.className = 'small text-success'; out.textContent = '✓ ' + r.message + (r.warning ? ' (' + r.warning + ')' : '');
       } catch (e) { out.className = 'small text-danger'; out.textContent = '✗ ' + e.message; }
     });
+  }
+
+  // App ID: inline edit
+  const aid = document.getElementById('waAppId');
+  if (aid) {
+    const view = aid.querySelector('.wa-appid-view'), ed = aid.querySelector('.wa-appid-edit'), inp = aid.querySelector('input[name=app_id]');
+    aid.querySelector('.js-appid-edit')?.addEventListener('click', () => { view.classList.add('d-none'); ed.classList.remove('d-none'); inp.focus(); inp.select(); });
+    aid.querySelector('.js-appid-cancel')?.addEventListener('click', () => { ed.classList.add('d-none'); view.classList.remove('d-none'); inp.value = inp.defaultValue; });
   }
 
   // test connection

@@ -39,6 +39,8 @@ class Setting
         'auto_followup_hours' => '0',  // 0 = off; otherwise flag chats whose customer has waited this long without a human reply
         'auto_assign_enabled' => '0',  // round-robin to online agents
         'agent_see_unassigned' => '0', // agents may also see unassigned chats on their numbers
+        // WhatsApp: Meta App ID set from Integrations → WhatsApp (overrides META_APP_ID in .env when filled). Not a secret.
+        'meta_app_id' => '',
         // EduPortal integration (Integrations → EduPortal). The API key is stored ONLY encrypted (EncryptionService) and is never rendered or logged.
         'eduportal_name' => 'EduPortal', 'eduportal_base_url' => '', 'eduportal_key_enc' => '', 'eduportal_key_hint' => '',
         'eduportal_auto_sync' => '0', 'eduportal_status' => 'disconnected', 'eduportal_status_msg' => '', 'eduportal_checked_at' => '',

@@ -877,3 +877,7 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
   .wa-modal .modal-footer .btn { flex:1; }
   .wa-add { padding:1rem; }
 }
+.wa-appid-edit { display:flex; gap:.5rem; }
+.wa-appid-edit .form-control { border-radius:12px; min-height:44px; flex:1; min-width:0; }
+.wa-appid-edit .btn { border-radius:12px; flex-shrink:0; }
+@media (max-width:575.98px) { .wa-appid-edit { flex-wrap:wrap; } .wa-appid-edit .form-control { flex-basis:100%; } .wa-appid-edit .btn { flex:1; } }

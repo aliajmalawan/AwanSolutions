@@ -111,8 +111,23 @@ class IntegrationController
             'modes' => N8nService::channelModes(),
             'webhookUrl' => public_url('/webhooks/whatsapp.php'), 'verifyTokenSet' => (string)env('WEBHOOK_VERIFY_TOKEN', '') !== '',
             'isSuper' => (auth_user()['role'] ?? '') === 'super_admin',
-            'appCfg' => ['graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'), 'secret' => $cfg['app_secret'] !== '', 'verify' => $cfg['verify_token'] !== '', 'appId' => $cfg['app_id'] !== '', 'appIdValue' => (string)$cfg['app_id']],
+            'appCfg' => ['graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'), 'secret' => $cfg['app_secret'] !== '', 'verify' => $cfg['verify_token'] !== '', 'appId' => $cfg['app_id'] !== '', 'appIdValue' => (string)$cfg['app_id'], 'appIdFromEnv' => Setting::get('meta_app_id') === '' && $cfg['app_id'] !== ''],
         ]);
+    }
+
+    /** POST: save the Meta App ID (public, not a secret). Empty clears it, so META_APP_ID in .env applies again. */
+    public function saveMetaAppId(): void
+    {
+        $id = trim((string)input('app_id'));
+        if ($id !== '' && !preg_match('/^\d{5,20}$/', $id)) {
+            flash('danger', 'App ID must be digits only (Meta → App settings → Basic → App ID).');
+            redirect('/integrations/whatsapp');
+        }
+        $old = Setting::get('meta_app_id');
+        Setting::set(['meta_app_id' => $id]);
+        AuditService::log('whatsapp.app_id', 'settings', null, $id === '' ? 'Cleared the Meta App ID' : "Meta App ID set to $id" . ($old !== '' ? " (was $old)" : ''));
+        flash('success', $id === '' ? 'App ID cleared.' : 'App ID saved. Webhook checks now match this app.');
+        redirect('/integrations/whatsapp');
     }
 
     public function eduportal(): void

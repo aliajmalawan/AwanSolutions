@@ -6,7 +6,8 @@ return [
     // Never active in production (APP_ENV is not 'testing'); bin/preflight.php warns if it is.
     'graph_url'    => (env('APP_ENV') === 'testing' && env('GRAPH_API_BASE')) ? rtrim((string)env('GRAPH_API_BASE'), '/') : 'https://graph.facebook.com/' . env('META_GRAPH_API_VERSION', 'v21.0'),
     'verify_token' => env('WEBHOOK_VERIFY_TOKEN', ''),
-    'app_id'       => env('META_APP_ID', ''), // optional: lets the webhook check confirm it is OUR app that is subscribed
+    // optional: lets the webhook check confirm it is OUR app that is subscribed. Set on Integrations → WhatsApp (settings table) or META_APP_ID in .env.
+    'app_id'       => (class_exists(\App\Models\Setting::class) ? \App\Models\Setting::get('meta_app_id') : '') ?: (string)env('META_APP_ID', ''),
     'app_secret'   => env('META_APP_SECRET', ''),
     // Per-kind size limits in MB (WhatsApp Cloud API maximums). Lower them here if you want stricter limits.
     'media_limits_mb' => ['image' => 5, 'sticker' => 1, 'audio' => 16, 'video' => 16, 'document' => 100],
