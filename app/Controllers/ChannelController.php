@@ -10,6 +10,13 @@ use App\Services\AuditService;
  */
 class ChannelController
 {
+    /** Where a form returns to: the page it was posted from, limited to a fixed list (never an arbitrary URL). */
+    private function back(): string
+    {
+        $b = (string)($_POST['back'] ?? '');
+        return in_array($b, ['/integrations/n8n', '/integrations/whatsapp'], true) ? $b : '/channels';
+    }
+
     public function index(): void
     {
         $list = Channel::all(allowed_channel_ids());
@@ -36,7 +43,7 @@ class ChannelController
     public function store(): void
     {
         $d = $this->payload(true);
-        if (!$d) redirect('/channels');
+        if (!$d) redirect($this->back());
         try {
             $id = Channel::create($d);
             AuditService::log('channel.create', 'channel', $id, "{$d['name']} (phone_number_id {$d['phone_number_id']}, waba {$d['waba_id']})");
@@ -45,7 +52,7 @@ class ChannelController
             flash('danger', $e instanceof \PDOException && $e->getCode() == 23000
                 ? 'That Phone Number ID is already connected.' : 'Could not connect: ' . $e->getMessage());
         }
-        redirect('/channels');
+        redirect($this->back());
     }
 
     public function update(): void
@@ -53,7 +60,7 @@ class ChannelController
         $id = (int)input('id');
         $this->mine($id);
         $d = $this->payload(can('credentials.manage'));
-        if (!$d) redirect('/channels');
+        if (!$d) redirect($this->back());
         $d['status'] = input('status') === 'inactive' ? 'inactive' : 'active';
         try {
             Channel::update($id, $d);
@@ -63,7 +70,7 @@ class ChannelController
             flash('danger', $e instanceof \PDOException && $e->getCode() == 23000
                 ? 'That Phone Number ID is already used by another channel.' : 'Could not update: ' . $e->getMessage());
         }
-        redirect('/channels');
+        redirect($this->back());
     }
 
     public function delete(): void
@@ -77,7 +84,7 @@ class ChannelController
             AuditService::log('channel.delete', 'channel', $id);
             flash('success', 'Channel removed.');
         }
-        redirect('/channels');
+        redirect($this->back());
     }
 
     /**
@@ -115,9 +122,9 @@ class ChannelController
         $to = preg_replace('/\D/', '', (string)$ch['phone_number_id']);
         $ids = array_values(array_filter(array_map('strval', (array)($_POST['workflow_ids'] ?? []))));
         $pushToken = (string)input('push_token') === '1';
-        if ($why = \App\Services\N8nApiService::problem()) { flash('danger', $why); redirect('/channels'); }
-        if (strlen($from) < 5 || $to === '') { flash('danger', 'Choose which Phone Number ID n8n currently uses.'); redirect('/channels'); }
-        if (!$ids) { flash('warning', 'Select at least one workflow.'); redirect('/channels'); }
+        if ($why = \App\Services\N8nApiService::problem()) { flash('danger', $why); redirect($this->back()); }
+        if (strlen($from) < 5 || $to === '') { flash('danger', 'Choose which Phone Number ID n8n currently uses.'); redirect($this->back()); }
+        if (!$ids) { flash('warning', 'Select at least one workflow.'); redirect($this->back()); }
 
         $token = $pushToken ? (string)\App\Services\EncryptionService::decrypt($ch['access_token']) : '';
         $done = []; $creds = []; $bad = 0;
@@ -141,7 +148,7 @@ class ChannelController
         }
         AuditService::log('channel.n8n_sync', 'channel', (int)$ch['id'], 'n8n sync: ' . count($ids) . ' workflow(s), ' . ($pushToken ? 'token pushed' : 'ID only') . ($bad ? ", $bad error(s)" : ''));
         if ($done) flash($bad ? 'warning' : 'success', implode(' · ', $done));
-        redirect('/channels');
+        redirect($this->back());
     }
 
     /** Per-channel automation mode: off | ai (n8n answers) | rules (built-in welcome/away/keyword rules = legacy behaviour). */
@@ -150,16 +157,16 @@ class ChannelController
         $id = (int)input('id');
         $this->mine($id);
         $mode = (string)input('mode');
-        if (!in_array($mode, \App\Services\N8nService::MODES, true)) { flash('danger', 'Unknown automation mode.'); redirect('/channels'); }
+        if (!in_array($mode, \App\Services\N8nService::MODES, true)) { flash('danger', 'Unknown automation mode.'); redirect($this->back()); }
         try {
             \App\Services\N8nService::setChannelMode($id, $mode);
         } catch (\Throwable $e) {
-            flash('danger', 'Automation mode needs database migration 012 (php database/migrate.php).'); redirect('/channels');
+            flash('danger', 'Automation mode needs database migration 012 (php database/migrate.php).'); redirect($this->back());
         }
         AuditService::log('channel.automation_mode', 'channel', $id, $mode);
         flash($mode === 'ai' && !\App\Services\N8nService::configured() ? 'warning' : 'success',
             $mode === 'ai' && !\App\Services\N8nService::configured() ? 'Mode set to AI, but N8N_WEBHOOK_URL / N8N_WEBHOOK_SECRET are not set on the server, so nothing is forwarded yet.' : 'Automation mode updated.');
-        redirect('/channels');
+        redirect($this->back());
     }
 
     public function makeDefault(): void
@@ -172,7 +179,7 @@ class ChannelController
         } else {
             flash('danger', 'Only an active channel can be the default.');
         }
-        redirect('/channels');
+        redirect($this->back());
     }
 
     // ---- connection tests (JSON) ----------------------------------------------------
@@ -248,23 +255,23 @@ class ChannelController
     {
         $waba = preg_replace('/\D/', '', (string)input('waba_id'));
         if ($waba === '' && ($id = (int)input('id'))) $waba = (string)($this->mine($id)['waba_id'] ?? '');
-        if ($waba === '' || !$this->wabaVisible($waba)) { flash('danger', 'This channel has no WABA ID.'); redirect('/channels'); }
+        if ($waba === '' || !$this->wabaVisible($waba)) { flash('danger', 'This channel has no WABA ID.'); redirect($this->back()); }
         flash(...$this->subscribeWaba($waba));
-        redirect('/channels');
+        redirect($this->back());
     }
 
     /** Subscribe every distinct WABA once, however many numbers share it. */
     public function subscribeAll(): void
     {
         $groups = Channel::wabaGroups(allowed_channel_ids());
-        if (!$groups) { flash('warning', 'No channel has a WABA ID yet.'); redirect('/channels'); }
+        if (!$groups) { flash('warning', 'No channel has a WABA ID yet.'); redirect($this->back()); }
         $ok = 0; $bad = [];
         foreach ($groups as $g) {
             [$type, $msg] = $this->subscribeWaba($g['waba_id']);
             if ($type === 'success') $ok++; else $bad[] = $g['waba_id'] . ': ' . $msg;
         }
         flash($bad ? 'warning' : 'success', "$ok of " . count($groups) . ' WABA(s) subscribed.' . ($bad ? ' ' . implode(' | ', $bad) : ''));
-        redirect('/channels');
+        redirect($this->back());
     }
 
     /** @return array{0:string,1:string} flash type + message */

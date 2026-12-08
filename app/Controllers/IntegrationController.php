@@ -62,7 +62,7 @@ class IntegrationController
         $nHost = (string)(parse_url(N8nService::url(), PHP_URL_HOST) ?: '');
         $items[] = [
             'key' => 'n8n', 'name' => 'n8n', 'vendor' => 'n8n.io', 'category' => 'AI automation',
-            'icon' => 'fa-diagram-project', 'tone' => 'rose', 'href' => can('channels.view') ? '/channels#n8nCard' : null,
+            'icon' => 'fa-diagram-project', 'tone' => 'rose', 'href' => '/integrations/n8n',
             'desc' => 'Hands chats to your n8n AI workflows and posts their replies back into the inbox.',
             'connected' => $nOn,
             'state' => !$nOn ? 'off' : ($n['state'] === 'ok' ? 'ok' : ($n['state'] === 'bad' ? 'bad' : 'warn')),
@@ -77,7 +77,7 @@ class IntegrationController
         $apiBad = array_filter($active, fn($c) => in_array($c['api_status'] ?? '', ['error', 'failed', 'invalid'], true));
         $items[] = [
             'key' => 'whatsapp', 'name' => 'WhatsApp Cloud API', 'vendor' => 'Meta', 'category' => 'Messaging channel',
-            'icon' => 'fa-whatsapp', 'brand' => true, 'tone' => 'green', 'href' => can('channels.view') ? '/channels' : null,
+            'icon' => 'fa-whatsapp', 'brand' => true, 'tone' => 'green', 'href' => can('channels.view') ? '/integrations/whatsapp' : null,
             'desc' => 'Sends and receives WhatsApp messages for every business number connected to the inbox.',
             'connected' => (bool)$active,
             'state' => !$active ? 'off' : ($apiBad ? 'warn' : 'ok'),
@@ -88,6 +88,30 @@ class IntegrationController
 
         usort($items, fn($a, $b) => $b['connected'] <=> $a['connected']);
         view('integrations/index', ['title' => 'Integrations', 'active' => 'integrations', 'items' => $items]);
+    }
+
+    /** Integrations → n8n: health checklist, per-number AI mode and the n8n connection tools. Never contacts n8n on page load. */
+    public function n8n(): void
+    {
+        try { $st = N8nService::status(); } catch (\Throwable) { $st = ['verdict' => 'unknown', 'state' => 'bad', 'headline' => 'Status unavailable', 'issues' => [], 'rows' => [], 'in_use' => false]; }
+        view('integrations/n8n', [
+            'title' => 'n8n integration', 'active' => 'integrations', 'st' => $st,
+            'channels' => Channel::all(allowed_channel_ids()), 'modes' => N8nService::channelModes(),
+            'counts' => N8nService::counts(), 'configured' => N8nService::configured(), 'hook' => N8nService::webhookSummary(),
+        ]);
+    }
+
+    /** Integrations → WhatsApp Cloud API: every number with its API / webhook health, the app-level webhook and the WABAs. */
+    public function whatsapp(): void
+    {
+        $cfg = require __DIR__ . '/../../config/whatsapp.php';
+        view('integrations/whatsapp', [
+            'title' => 'WhatsApp Cloud API', 'active' => 'integrations',
+            'channels' => Channel::all(allowed_channel_ids()), 'wabas' => Channel::wabaGroups(allowed_channel_ids()),
+            'modes' => N8nService::channelModes(),
+            'webhookUrl' => public_url('/webhooks/whatsapp.php'), 'verifyTokenSet' => (string)env('WEBHOOK_VERIFY_TOKEN', '') !== '',
+            'appCfg' => ['graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'), 'secret' => $cfg['app_secret'] !== '', 'verify' => $cfg['verify_token'] !== '', 'appId' => $cfg['app_id'] !== ''],
+        ]);
     }
 
     public function eduportal(): void
