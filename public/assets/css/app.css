@@ -881,3 +881,25 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
 .wa-appid-edit .form-control { border-radius:12px; min-height:44px; flex:1; min-width:0; }
 .wa-appid-edit .btn { border-radius:12px; flex-shrink:0; }
 @media (max-width:575.98px) { .wa-appid-edit { flex-wrap:wrap; } .wa-appid-edit .form-control { flex-basis:100%; } .wa-appid-edit .btn { flex:1; } }
+
+/* WhatsApp: auto-reply mode per number */
+.wa-auto { display:grid; grid-template-columns:auto auto 1fr; align-items:center; gap:.6rem 1.1rem; padding:.8rem 1rem; border-radius:14px; background:linear-gradient(135deg,#F8FAFD,#F2F5FB); border:1px solid #E6EBF3; }
+.wa-auto-label { display:flex; align-items:center; gap:.6rem; }
+.wa-auto-label > i { width:34px; height:34px; border-radius:10px; background:#fff; border:1px solid #E2E8F2; color:var(--navy); display:inline-flex; align-items:center; justify-content:center; font-size:.85rem; }
+.wa-auto-label b { display:block; color:var(--navy); font-size:.88rem; }
+.wa-auto-label small { display:block; color:var(--muted); font-size:.74rem; }
+.wa-seg { display:inline-flex; padding:3px; border-radius:12px; background:#fff; border:1px solid #DDE3EE; box-shadow:var(--shadow-xs); gap:2px; }
+.wa-seg-opt { margin:0; cursor:pointer; }
+.wa-seg-opt input { position:absolute; opacity:0; pointer-events:none; }
+.wa-seg-opt span { display:inline-flex; align-items:center; gap:.4rem; padding:.42rem .8rem; border-radius:9px; font-size:.82rem; font-weight:600; color:#5A6678; white-space:nowrap; transition:background .15s, color .15s; }
+.wa-seg-opt span i { font-size:.75rem; }
+.wa-seg-opt:hover span { background:#F1F4FA; color:var(--navy); }
+.wa-seg-opt input:focus-visible + span { outline:2px solid var(--gold); outline-offset:1px; }
+.wa-seg-opt.seg-rules input:checked + span { background:var(--navy); color:#fff; }
+.wa-seg-opt.seg-ai input:checked + span { background:linear-gradient(135deg,#16A34A,#15803D); color:#fff; }
+.wa-seg-opt.seg-off input:checked + span { background:#64748B; color:#fff; }
+.wa-seg.is-saving { opacity:.6; pointer-events:none; }
+.wa-auto-note { font-size:.78rem; color:var(--muted); line-height:1.45; min-width:0; }
+.wa-auto-note a { font-weight:600; }
+@media (max-width:1199.98px) { .wa-auto { grid-template-columns:1fr auto; } .wa-auto-note { grid-column:1 / -1; } }
+@media (max-width:575.98px) { .wa-auto { grid-template-columns:1fr; } .wa-seg { display:flex; } .wa-seg-opt { flex:1; } .wa-seg-opt span { justify-content:center; width:100%; padding:.5rem .3rem; font-size:.78rem; } }

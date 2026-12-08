@@ -108,7 +108,7 @@ class IntegrationController
         view('integrations/whatsapp', [
             'title' => 'WhatsApp Cloud API', 'active' => 'integrations',
             'channels' => Channel::all(allowed_channel_ids()), 'wabas' => Channel::wabaGroups(allowed_channel_ids()),
-            'modes' => N8nService::channelModes(),
+            'modes' => N8nService::channelModes(), 'n8nOk' => N8nService::configured(),
             'webhookUrl' => public_url('/webhooks/whatsapp.php'), 'verifyTokenSet' => (string)env('WEBHOOK_VERIFY_TOKEN', '') !== '',
             'isSuper' => (auth_user()['role'] ?? '') === 'super_admin',
             'appCfg' => ['graph' => (string)env('META_GRAPH_API_VERSION', 'v21.0'), 'secret' => $cfg['app_secret'] !== '', 'verify' => $cfg['verify_token'] !== '', 'appId' => $cfg['app_id'] !== '', 'appIdValue' => (string)$cfg['app_id'], 'appIdFromEnv' => Setting::get('meta_app_id') === '' && $cfg['app_id'] !== ''],

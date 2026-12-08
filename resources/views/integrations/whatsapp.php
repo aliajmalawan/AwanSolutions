@@ -1,5 +1,5 @@
 <?php
-/** @var array $channels @var array $wabas @var array $modes @var string $webhookUrl @var bool $verifyTokenSet @var bool $isSuper @var array $appCfg (secret, verify, appId, appIdValue, graph) */
+/** @var array $channels @var array $wabas @var array $modes @var string $webhookUrl @var bool $verifyTokenSet @var bool $isSuper @var bool $n8nOk @var array $appCfg (secret, verify, appId, appIdValue, graph) */
 use App\Models\Channel;
 
 view('layout/header', compact('title', 'active'));
@@ -14,6 +14,11 @@ $bad = count(array_filter($active, fn($c) => $c['api_status'] === 'error' || in_
 $pill = !$active ? 'off' : ($bad ? 'warn' : 'ok');
 $pillLabel = !$active ? 'Not connected' : ($bad ? $bad . ' number(s) need attention' : 'Connected');
 $appOk = $appCfg['secret'] && $appCfg['verify'];
+$modeOpts = [
+    'rules' => ['fa-list-check', 'Built-in rules', 'Greetings, keywords and away messages from Automation Settings answer automatically.'],
+    'ai'    => ['fa-wand-magic-sparkles', 'AI (n8n)', 'Messages are forwarded to your n8n AI workflow, which replies for you.'],
+    'off'   => ['fa-power-off', 'Off', 'No automatic replies. Only agents answer.'],
+];
 $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-btn" data-copy="' . e($v) . '" data-what="' . e($what) . '" title="Copy ' . e($what) . '" aria-label="Copy ' . e($what) . '"><i class="fa-regular fa-copy"></i></button>';
 ?>
 <div class="page-pad int-page ep-page wa-page">
@@ -130,6 +135,22 @@ $copyBtn = fn(string $v, string $what) => '<button type="button" class="wa-icon-
           <div class="wa-val"><?= $c['last_webhook_at'] ? e(fmt_datetime($c['last_webhook_at'])) : '<span class="text-muted">None yet</span>' ?></div>
         </div>
       </div>
+      <?php if ($mode !== null): ?>
+      <div class="wa-auto">
+        <div class="wa-auto-label"><i class="fa-solid fa-robot"></i><div><b>Auto-reply</b><small>Who answers new customer messages on this number</small></div></div>
+        <?php if ($manage): ?>
+        <form method="post" action="<?= url('/channels/automation') ?>" class="wa-seg m-0" role="radiogroup" aria-label="Auto-reply for <?= e($c['name']) ?>"><?= csrf_field() ?>
+          <input type="hidden" name="id" value="<?= (int)$c['id'] ?>"><input type="hidden" name="back" value="/integrations/whatsapp">
+          <?php foreach ($modeOpts as $k => [$ic, $lbl, $tip]): ?>
+          <label class="wa-seg-opt seg-<?= $k ?>" title="<?= e($tip) ?>"><input type="radio" name="mode" value="<?= $k ?>"<?= $mode === $k ? ' checked' : '' ?>><span><i class="fa-solid <?= $ic ?>"></i> <?= $lbl ?></span></label>
+          <?php endforeach; ?>
+        </form>
+        <?php else: ?>
+        <span class="int-pill pill-<?= $mode === 'off' ? 'off' : 'ok' ?>"><i class="fa-solid <?= $modeOpts[$mode][0] ?? 'fa-robot' ?>"></i><?= $modeOpts[$mode][1] ?? e($mode) ?></span>
+        <?php endif; ?>
+        <div class="wa-auto-note"><?= e($modeOpts[$mode][2] ?? '') ?><?php if ($mode === 'ai' && !$n8nOk): ?> <span class="text-danger"><i class="fa-solid fa-triangle-exclamation"></i> n8n is not configured on the server, so nothing is forwarded yet. <a href="<?= url('/integrations/n8n') ?>">Open n8n</a></span><?php elseif ($mode === 'ai'): ?> <a href="<?= url('/integrations/n8n') ?>">n8n settings</a><?php elseif ($mode === 'rules' && can('automation.manage')): ?> <a href="<?= url('/automation') ?>">Edit rules</a><?php endif; ?></div>
+      </div>
+      <?php endif; ?>
       <?php if ($c['api_error'] || $c['webhook_error']): ?><div class="wa-err"><i class="fa-solid fa-triangle-exclamation"></i> <?= e($c['api_error'] ?: $c['webhook_error']) ?></div><?php endif; ?>
     </article>
     <?php endforeach; ?>
@@ -360,6 +381,9 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (e) { out.className = 'small text-danger'; out.textContent = '✗ ' + e.message; }
     });
   }
+
+  // auto-reply: saves as soon as an option is picked
+  document.querySelectorAll('.wa-seg').forEach(f => f.addEventListener('change', () => { f.classList.add('is-saving'); f.querySelectorAll('input').forEach(i => i.closest('label').classList.add('disabled')); f.submit(); }));
 
   // App ID: inline edit
   const aid = document.getElementById('waAppId');
