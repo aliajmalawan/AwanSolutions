@@ -57,7 +57,7 @@ Receiver: **`POST /api/webhooks/eduportal.php`** (`public/api/webhooks/eduportal
 |---|---|
 | `lead.created` / `lead.updated` | same duplicate-safe import as the sync (phone/e-mail match, fill-in only, notes block). An older `updated_at` than the one already held is ignored (out-of-order delivery) |
 | `lead.deleted` (archived) | link flagged archived; contact kept |
-| `blog.*`, `job.*`, `job_application.*` (created / updated) | accepted and recorded; Awan Solutions has no such module, so nothing else changes |
+| `blog.*`, `job.*`, `job_application.*` (created / updated) | accepted and recorded; Malik Solution has no such module, so nothing else changes |
 | `*.deleted` of other kinds, unknown types | acknowledged (200, `ignored`) |
 
 Rejections and accepted events are listed in API Logs (`?endpoint=webhooks`) without secrets or signatures. Processed events are purged by `cron/maintenance.php` after the log-retention period.
@@ -73,7 +73,7 @@ Rejections and accepted events are listed in API Logs (`?endpoint=webhooks`) wit
 * Visibility follows the existing scope: contacts with no conversation are visible to roles that see all contacts; restricted agents see the conversations they are allowed to see.
 
 ## Not included yet
-Blog / job / application features driven by webhooks (Awan Solutions has no such modules). A secret-rotation screen (the receiver already accepts several `v1=` signatures).
+Blog / job / application features driven by webhooks (Malik Solution has no such modules). A secret-rotation screen (the receiver already accepts several `v1=` signatures).
 
 ## API connector (`App\Services\EduPortalClient`)
 A reusable, dependency-free cURL client written against EduPortal's OpenAPI document (`/api/v1/openapi.json`): envelope `{success,message,data,meta}`,

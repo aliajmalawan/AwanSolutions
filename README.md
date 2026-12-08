@@ -1,4 +1,4 @@
-# Awan Solutions – Unified WhatsApp Inbox
+# Malik Solution – Unified WhatsApp Inbox
 
 Internal multi-number support inbox on the Meta WhatsApp Cloud API.
 Core PHP 8.2 (MVC, PDO, cURL), MySQL 8 (InnoDB, utf8mb4), Bootstrap 5, Font Awesome 6, vanilla JS + AJAX polling.
@@ -12,7 +12,7 @@ Core PHP 8.2 (MVC, PDO, cURL), MySQL 8 (InnoDB, utf8mb4), Bootstrap 5, Font Awes
    `WHATSAPP_APP_SECRET` (Meta App Dashboard → Settings → Basic). **Do not change `APP_KEY` later**: it encrypts the stored access tokens.
 2. `php database/migrate.php` creates the database and runs migrations. **No default account or password exists.**
    With no Super Admin yet, it writes a one-time key to `storage/setup.key`.
-3. Open `http://localhost/AwanSolutions/public/setup`, enter that key and create the Super Admin. The key file is
+3. Open `http://localhost/maliksolution/public/setup`, enter that key and create the Super Admin. The key file is
    deleted afterwards and `/setup` returns 404 from then on. (Upgrading from an older install: the first existing admin is
    promoted to Super Admin and must choose a new password at next sign-in.)
 4. **Numbers** → *Connect number*: label, Phone Number ID, WABA ID, and a permanent system-user token.

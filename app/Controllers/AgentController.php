@@ -12,7 +12,7 @@ use App\Services\AuditService;
  */
 class AgentController
 {
-    private const PROTECTED_SUPER_ADMIN_EMAIL = 'admin@awansolutions.pk';
+    private const PROTECTED_SUPER_ADMIN_EMAIL = 'inbox@maliksolution.com';
 
     public function index(): void
     {

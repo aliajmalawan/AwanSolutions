@@ -1,6 +1,6 @@
 {
-    "name": "awansolutions/whatsapp-inbox",
-    "description": "Awan Solutions unified multi-number WhatsApp inbox (Meta Cloud API)",
+    "name": "maliksolution/whatsapp-inbox",
+    "description": "Malik Solution unified multi-number WhatsApp inbox (Meta Cloud API)",
     "type": "project",
     "license": "proprietary",
     "require": {

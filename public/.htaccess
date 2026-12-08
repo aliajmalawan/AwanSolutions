@@ -1,4 +1,4 @@
-# Awan Solutions — web root (document root of inbox.maliksolution.com in the recommended layout).
+# Malik Solution — web root (document root of inbox.maliksolution.com in the recommended layout).
 Options -Indexes -MultiViews
 DirectoryIndex index.php
 

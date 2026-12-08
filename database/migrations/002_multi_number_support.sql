@@ -1,4 +1,4 @@
--- Awan Solutions: multi-number WhatsApp inbox schema (builds on 001)
+-- Malik Solution: multi-number WhatsApp inbox schema (builds on 001)
 
 ALTER TABLE users
   ADD COLUMN status ENUM('active','disabled') NOT NULL DEFAULT 'active' AFTER role,

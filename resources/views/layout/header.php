@@ -3,7 +3,7 @@
 use App\Models\{Channel, Setting};
 
 $u = auth_user();
-$brand = Setting::get('company_name', 'Awan Solutions');
+$brand = Setting::get('company_name', 'Malik Solution');
 $logo = \App\Services\BrandingService::url();
 $appCfg = ['refresh' => max(2, min(60, (int)Setting::get('refresh_interval'))), 'tz' => date_default_timezone_get(), 'dateFormat' => setting_date_format(), 'timeFormat' => setting_time_format(),
     'notifySound' => Setting::get('notify_sound') === '1', 'notifyDesktop' => Setting::get('notify_desktop') === '1', 'titleCount' => Setting::get('notify_title_count') === '1'];

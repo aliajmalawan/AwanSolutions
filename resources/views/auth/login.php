@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in · Awan Solutions</title>
+<title>Sign in · Malik Solution</title>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" rel="stylesheet">
 <link href="<?= asset('css/app.css') ?>" rel="stylesheet">
@@ -14,7 +14,7 @@
     <div class="text-center mb-4">
       <?php $lg = \App\Services\BrandingService::url(); ?>
       <div class="login-logo"><?php if ($lg): ?><img src="<?= e($lg) ?>" alt="" ><?php else: ?><i class="fa-brands fa-whatsapp"></i><?php endif; ?></div>
-      <h1 class="h4 mt-2 mb-0"><?= e(\App\Models\Setting::get('company_name', 'Awan Solutions')) ?></h1>
+      <h1 class="h4 mt-2 mb-0"><?= e(\App\Models\Setting::get('company_name', 'Malik Solution')) ?></h1>
       <div class="text-muted small">Unified WhatsApp Inbox</div>
     </div>
     <?php foreach (flashes() as [$t, $m]): ?><div class="alert alert-<?= e($t) ?> py-2"><?= e($m) ?></div><?php endforeach; ?>

@@ -78,7 +78,7 @@ if (($seg[0] ?? '') === 'eduportal') {
     if (!hash_equals($goodKey, $given)) $err(401, 'INVALID_CREDENTIALS', 'The API key is invalid.');
     $leadsFile = $stateDir . '/edu_leads.json';
     $all = is_file($leadsFile) ? json_decode(file_get_contents($leadsFile), true) : [];
-    if ($ep === 'me') $ok(200, ['key_id' => '1', 'key_prefix' => 'ep_live_abcd1234', 'name' => 'Awan Inbox key', 'application' => 'Awan Solution Unified Inbox', 'status' => 'active', 'expires_at' => '2027-12-01T00:00:00+05:00',
+    if ($ep === 'me') $ok(200, ['key_id' => '1', 'key_prefix' => 'ep_live_abcd1234', 'name' => 'Awan Inbox key', 'application' => 'Malik Solution Unified Inbox', 'status' => 'active', 'expires_at' => '2027-12-01T00:00:00+05:00',
         'rate_limit_per_minute' => 120, 'permissions' => ['leads' => ($mode['leads_perm'] ?? ['read' => true, 'create' => true, 'update' => true, 'delete' => false])]]);
     if ($ep === 'leads' && ($seg[4] ?? '') === '' && $method === 'GET') {
         if (isset($_GET['sort']) && !in_array($_GET['sort'], ['created_at', 'updated_at', 'institute_name', 'status'], true)) $err(422, 'INVALID_PARAMETER', 'Invalid sort field.', ['errors' => ['sort' => 'Not allowed.']]);

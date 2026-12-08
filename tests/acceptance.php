@@ -62,7 +62,7 @@ $cleanup = function () use (&$procs, $opts, $dbName, $tmp, $env, &$mediaFiles, $
 register_shutdown_function($cleanup);
 $mediaFiles = [];
 
-echo "Awan Solutions — acceptance tests\n";
+echo "Malik Solution — acceptance tests\n";
 echo "  database : $dbName (throw-away)   app: $appBase   Graph API test double: $mockBase\n\n";
 
 // ====================================================== database ======================================================
@@ -220,16 +220,16 @@ $test(1, 'Admin can log in', 'auto', function () use ($app, $appBase, $tmp, $set
     $app->form('/logout'); t_ok(str_contains($app->get('/')['location'] ?? '', '/login'), 'logout ends the session');
     t_ok($app->login($adminEmail, $adminPass), 'admin can sign in again');
     $pdo->prepare("INSERT INTO users (name,email,password,role_id,status) VALUES (?,?,?,(SELECT id FROM roles WHERE name='super_admin'),'active')")
-        ->execute(['Protected Super Admin', 'admin@awansolutions.pk', password_hash('Protected-Test-Pass-2026!', PASSWORD_DEFAULT)]);
+        ->execute(['Protected Super Admin', 'inbox@maliksolution.com', password_hash('Protected-Test-Pass-2026!', PASSWORD_DEFAULT)]);
     $protectedId = (int)$pdo->lastInsertId();
-    $update = $app->form('/agents/update', ['id' => $protectedId, 'name' => 'Changed Name', 'email' => 'admin@awansolutions.pk', 'role' => 'agent', 'status' => 'disabled']);
+    $update = $app->form('/agents/update', ['id' => $protectedId, 'name' => 'Changed Name', 'email' => 'inbox@maliksolution.com', 'role' => 'agent', 'status' => 'disabled']);
     $toggle = $app->form('/agents/toggle', ['id' => $protectedId]);
     $delete = $app->form('/agents/delete', ['id' => $protectedId]);
     $protectedRow = $pdo->prepare("SELECT u.name,u.status,r.name AS role FROM users u JOIN roles r ON r.id=u.role_id WHERE u.id=?");
     $protectedRow->execute([$protectedId]); $protectedRow = $protectedRow->fetch(PDO::FETCH_ASSOC);
     t_ok($update['code'] === 302 && $toggle['code'] === 302 && $delete['code'] === 302
         && $protectedRow === ['name' => 'Protected Super Admin', 'status' => 'active', 'role' => 'super_admin'],
-        'no user-management endpoint can edit, deactivate or delete admin@awansolutions.pk');
+        'no user-management endpoint can edit, deactivate or delete inbox@maliksolution.com');
     $agentsPage = $app->get('/agents')['body'];
     preg_match('/<tr\\b[^>]*>(?:(?!<tr\\b).)*?admin@awansolutions\\.pk.*?<\\/tr>/s', $agentsPage, $protectedHtml);
     t_ok(isset($protectedHtml[0]) && !str_contains($protectedHtml[0], 'data-mode="edit')
@@ -1234,7 +1234,7 @@ $test(31, 'Automation Settings: AI auto-reply master switch stops / restores the
 $test(32, 'Templates: create a template here, it is submitted to Meta (PENDING), validated, permission-checked, then approval is fetched', 'auto', function () use ($app, $appBase, $tmp, &$CH, $mock, $logCount, $mockLog, $one, $makeAgent, $agentPass, $pdo) {
     $mark = $logCount();
     $form = ['channel_id' => $CH[1]['id'], 'name' => 'shipping_notice', 'language' => 'en_US', 'category' => 'UTILITY', 'header' => 'Order update',
-        'body' => 'Hi {{1}}, your order {{2}} has shipped.', 'examples' => ['Ali', 'A-1001'], 'footer' => 'Awan Solutions',
+        'body' => 'Hi {{1}}, your order {{2}} has shipped.', 'examples' => ['Ali', 'A-1001'], 'footer' => 'Malik Solution',
         'btn_type' => ['QUICK_REPLY', 'URL'], 'btn_text' => ['Thanks', 'Track order'], 'btn_value' => ['', 'https://example.com/track']];
     $creates = fn() => array_values(array_filter($mockLog($mark), fn($e) => ($e['kind'] ?? '') === 'template_create'));
     $r = $app->form('/templates', $form);

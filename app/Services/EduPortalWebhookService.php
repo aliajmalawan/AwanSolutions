@@ -22,7 +22,7 @@ final class EduPortalWebhookService
     public const MAX_ATTEMPTS = 5;
     private const STALE_LOCK_MINUTES = 5;
 
-    /** event type → what Awan Solutions does with it */
+    /** event type → what Malik Solution does with it */
     public const EVENTS = [
         'lead.created' => 'lead', 'lead.updated' => 'lead', 'lead.deleted' => 'lead',
         'blog.created' => 'record', 'blog.updated' => 'record',
@@ -105,7 +105,7 @@ final class EduPortalWebhookService
                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
         $st->execute([self::SOURCE, $v['id'], mb_substr($v['type'], 0, 60), is_scalar($rid) ? mb_substr((string)$rid, 0, 64) : null, $deliveryId !== null ? mb_substr($deliveryId, 0, 40) : null,
             $signedAt ? date('Y-m-d H:i:s', $signedAt) : null, $raw, $known ? 'pending' : 'ignored', $now, $now, $known ? null : $now,
-            $known ? null : (in_array($v['type'], self::KNOWN_OTHER, true) ? 'Acknowledged — deletions of this kind are not mirrored here.' : 'Acknowledged — event type not used by Awan Solutions.')]);
+            $known ? null : (in_array($v['type'], self::KNOWN_OTHER, true) ? 'Acknowledged — deletions of this kind are not mirrored here.' : 'Acknowledged — event type not used by Malik Solution.')]);
         if ($st->rowCount() === 1) {
             Setting::set(['eduportal_last_webhook_at' => $now]);
             return ['id' => (int)db()->lastInsertId(), 'duplicate' => false];
@@ -151,8 +151,8 @@ final class EduPortalWebhookService
     private static function handle(string $type, array $data): array
     {
         $kind = self::EVENTS[$type] ?? null;
-        if ($kind === 'record') return ['ignored', 'Stored for reference — Awan Solutions has no ' . explode('.', $type)[0] . ' module, so nothing was changed.'];
-        if ($kind !== 'lead') return ['ignored', 'Event type not used by Awan Solutions.'];
+        if ($kind === 'record') return ['ignored', 'Stored for reference — Malik Solution has no ' . explode('.', $type)[0] . ' module, so nothing was changed.'];
+        if ($kind !== 'lead') return ['ignored', 'Event type not used by Malik Solution.'];
 
         $id = (int)($data['id'] ?? 0);
         if ($id <= 0) return ['ignored', 'Lead event without a lead id.'];

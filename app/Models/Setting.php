@@ -13,7 +13,7 @@ class Setting
     public const UPLOAD_MAX_MB = ['image' => 5, 'sticker' => 1, 'audio' => 16, 'video' => 16, 'document' => 100];
 
     public const DEFAULTS = [
-        'company_name' => 'Awan Solutions',
+        'company_name' => 'Malik Solution',
         'company_logo' => '',          // file name in storage/branding (managed by BrandingService)
         'timezone' => 'Asia/Karachi',
         'date_format' => 'd M Y',
@@ -28,7 +28,7 @@ class Setting
         'log_retention_days' => '90',
         // automation
         'auto_welcome_enabled' => '0',
-        'auto_welcome_text' => 'Hello! Thanks for contacting Awan Solutions. An agent will be with you shortly.',
+        'auto_welcome_text' => 'Hello! Thanks for contacting Malik Solution. An agent will be with you shortly.',
         'auto_away_enabled' => '0',
         'auto_away_text' => 'Thanks for your message. We are currently closed and will reply when we are back.',
         'hours_start' => '09:00',

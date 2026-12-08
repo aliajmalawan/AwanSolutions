@@ -1,6 +1,6 @@
 # Installation & deployment guide
 
-Awan Solutions – Unified WhatsApp Inbox · PHP 8.2+ · MySQL/MariaDB · Apache (cPanel) · no Redis, no Node, no queue daemon.
+Malik Solution – Unified WhatsApp Inbox · PHP 8.2+ · MySQL/MariaDB · Apache (cPanel) · no Redis, no Node, no queue daemon.
 
 Worked example used throughout: **`https://inbox.maliksolution.com`** (replace with your own domain).
 Webhook URL for Meta: **`https://inbox.maliksolution.com/webhooks/whatsapp.php`**

@@ -28,7 +28,7 @@ $roleBadge = ['super_admin' => 'warning', 'admin' => 'primary', 'manager' => 'pr
         $a['channels'] = array_map('intval', array_filter(explode(',', (string)$a['channel_ids'])));
         $a['teams'] = array_map('intval', array_filter(explode(',', (string)$a['team_ids'])));
         $self = (int)$a['id'] === $myId;
-        $protectedAccount = strcasecmp(trim((string)$a['email']), 'admin@awansolutions.pk') === 0;
+        $protectedAccount = strcasecmp(trim((string)$a['email']), 'inbox@maliksolution.com') === 0;
         $manage = can('users.manage') && in_array($a['role'], $assignable, true); ?>
       <tr class="<?= $a['status'] === 'active' ? '' : 'text-muted' ?>">
         <td><div class="d-flex align-items-center gap-2"><span class="avatar-sm" style="width:32px;height:32px"><?= e(strtoupper(mb_substr($a['name'], 0, 1))) ?><span class="presence-dot <?= e($a['live_presence']) ?>"></span></span>

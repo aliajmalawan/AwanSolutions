@@ -1,4 +1,4 @@
-/* Awan Solutions — shared UI runtime: API client, toasts, confirm dialogs, loaders, realtime, top bar. */
+/* Malik Solution — shared UI runtime: API client, toasts, confirm dialogs, loaders, realtime, top bar. */
 window.App = (() => {
   const meta = n => document.querySelector(`meta[name="${n}"]`)?.content || '';
   const csrf = () => meta('csrf-token');

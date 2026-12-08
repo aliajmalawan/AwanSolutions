@@ -1,4 +1,4 @@
-# Awan Solutions — project root .htaccess.
+# Malik Solution — project root .htaccess.
 #
 # RECOMMENDED install keeps this whole folder OUTSIDE the web root (see docs/INSTALL.md) and this file is never reached.
 # FALLBACK (shared hosting that cannot place folders outside the web root): put the whole project in the document root.
