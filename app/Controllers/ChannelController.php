@@ -103,6 +103,20 @@ class ChannelController
         json_out(['ok' => true, 'token' => $t]);
     }
 
+    /** JSON: one channel's Meta access token, decrypted on request for a Super Admin only. Rate-limited, never cached, always audited. */
+    public function revealAccessToken(): void
+    {
+        $u = auth_user();
+        if (($u['role'] ?? '') !== 'super_admin') json_out(['ok' => false, 'error' => 'Only a Super Admin can reveal an access token.'], 403);
+        if (!rate_limit('token-reveal:' . (int)($u['id'] ?? 0), 12, 60, $wait)) json_out(['ok' => false, 'error' => 'Too many requests, try again in a moment.'], 429);
+        $ch = $this->mine((int)input('id'));
+        $t = (string)\App\Services\EncryptionService::decrypt((string)($ch['access_token'] ?? ''));
+        if ($t === '') json_out(['ok' => false, 'error' => 'No access token is stored for this channel, or it cannot be decrypted (APP_KEY changed?).'], 404);
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0'); header('Pragma: no-cache');
+        AuditService::log('channel.token_reveal', 'channel', (int)$ch['id'], 'Super Admin revealed or copied the access token of ' . $ch['name']);
+        json_out(['ok' => true, 'token' => $t]);
+    }
+
     /** JSON: what the n8n workflows use (Phone Number IDs, credentials). Read-only. */
     public function n8nInspect(): void
     {

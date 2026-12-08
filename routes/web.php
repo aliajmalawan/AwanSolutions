@@ -34,6 +34,7 @@ return [
     ['POST', '/channels/validate',  [ChannelController::class, 'validateCredentials'], $perm('credentials.manage')],
     ['POST', '/channels/default',   [ChannelController::class, 'makeDefault'], $perm('channels.manage')],
     ['POST', '/channels/verify-token', [ChannelController::class, 'revealVerifyToken'], $perm('channels.view')],   // Super Admin check inside; CSRF via global middleware
+    ['POST', '/channels/access-token', [ChannelController::class, 'revealAccessToken'], $perm('credentials.manage')],   // Super Admin check inside; CSRF via global middleware
     ['GET',  '/channels/n8n',        [ChannelController::class, 'n8nInspect'], $perm('credentials.manage')],
     ['POST', '/channels/n8n-sync',   [ChannelController::class, 'n8nSync'],    $perm('credentials.manage')],
     ['POST', '/channels/automation', [ChannelController::class, 'setAutomation'], $perm('channels.manage')],
