@@ -179,9 +179,17 @@
     if (m.media_url || m.media_state) MEDIA[m.id] = m;
     const media = mediaHtml(m);
     const tick = m.dir === 'out' ? ` <span class="tick" data-tick="${m.id}">${tickHtml(m)}</span>` : '';
-    const label = m.auto ? '<div class="sender auto-tag"><i class="fa-solid fa-robot"></i> Automatic reply</div>'
-      : m.type === 'template' ? '<div class="sender">Template</div>' : (m.dir === 'out' && m.sender ? `<div class="sender">${esc(m.sender)}</div>` : '');
-    const body = m.body ? `<div class="body">${linkify(m.body)}</div>` : (media ? '' : '<div class="body text-muted fst-italic">Unsupported message type</div>');
+    // who sent it: the AI (n8n), a built-in automatic reply, an inbox agent, a person on the WhatsApp app, or another tool outside the inbox
+    const tpl = m.type === 'template' ? ' · template' : '';
+    const label = m.type === 'external' ? '<div class="sender ext-tag"><i class="fa-solid fa-arrow-up-right-from-square"></i> Sent outside the inbox</div>'
+      : m.by === 'ai' ? `<div class="sender ai-tag"><i class="fa-solid fa-robot"></i> AI assistant${tpl}</div>`
+      : m.auto ? `<div class="sender auto-tag"><i class="fa-solid fa-bolt"></i> Automatic reply${tpl}</div>`
+      : m.dir === 'out' && m.by === 'agent' && !m.sender ? `<div class="sender phone-tag"><i class="fa-solid fa-mobile-screen-button"></i> Sent from the WhatsApp app${tpl}</div>`
+      : m.dir === 'out' && m.sender ? `<div class="sender">${esc(m.sender)}${tpl}</div>`
+      : m.type === 'template' ? '<div class="sender">Template</div>' : '';
+    const body = m.body ? `<div class="body">${linkify(m.body)}</div>`
+      : m.type === 'external' ? '<div class="body text-muted fst-italic">Sent by n8n (AI) or from the WhatsApp app. Meta does not share the text of messages sent outside the inbox — only that it was sent, delivered and read.</div>'
+      : (media ? '' : '<div class="body text-muted fst-italic">Unsupported message type</div>');
     const err = m.status === 'failed' && m.error ? `<div class="err" data-err="${m.id}">${esc(m.error)}</div>` : `<div class="err" data-err="${m.id}"></div>`;
     return html + `<div class="msg ${m.dir === 'out' ? 'out' : ''}" data-id="${m.id}">${label}${media}${body}${err}<div class="meta">${fmtTime(m.at)}${tick}</div></div>`;
   }

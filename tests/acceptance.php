@@ -2833,6 +2833,62 @@ $test(51, 'AI Employees permissions: existing middleware, only automation manage
     $all3 = $dash['body'] . $mt . $mv . $mcv . json_encode($mjx);
     t_ok(!str_contains($all3, $n8nSecret) && !str_contains($all3, (string)getenv('N8N_API_KEY')), 'no n8n secret or API key reaches the manager’s pages');
 });
+// ---------------------------------------------------------------------------------------------------- TEST 52
+$test(52, 'Every outgoing message appears in the inbox: AI (n8n reply), automatic, agent, WhatsApp-app echoes with text, and messages sent outside the inbox (from Meta statuses)', 'auto', function () use ($app, $appBase, $tmp, &$CH, $convId, $customerWrites, $webhook, $statusHook, $worker, $one, $all, $pdo, $run, $php, $n8nSecret) {
+    $ch = $CH[1]; $phone = '923001115201';
+    $customerWrites($ch, $phone, 'Sadia', 'Assalam o alaikum, fees?', 'wamid.T52.IN1');
+    $cv = $convId((int)$ch['id'], $phone);
+    $thread = fn() => $app->json('/api/messages?conversation_id=' . $cv)['messages'] ?? $app->json('/api/messages?conversation_id=' . $cv)['items'] ?? [];
+    $find = function (string $wamid) use ($one) { return $one('SELECT id FROM messages WHERE wamid=?', [$wamid]); };
+
+    // 1) a message n8n (or the phone) sent directly through Meta: only its statuses reach the inbox
+    $ts = time() - 30;
+    $webhook($statusHook($ch, 'wamid.T52.N8N1', 'sent', $phone, $ts, ['conversation' => ['id' => 'c1', 'origin' => ['type' => 'service']]]));
+    $worker();
+    t_ok(!$find('wamid.T52.N8N1'), 'the first look waits (it could still be the inbox’s own send) — nothing is created yet');
+    $pdo->exec("UPDATE webhook_events SET retry_count=3, next_attempt_at=NOW() WHERE processing_status='pending' AND payload_json LIKE '%wamid.T52.N8N1%'");
+    $worker();
+    $row = $all('SELECT * FROM messages WHERE wamid=?', ['wamid.T52.N8N1'])[0] ?? [];
+    t_ok(($row['direction'] ?? '') === 'out' && $row['message_type'] === 'external' && (int)$row['conversation_id'] === $cv && $row['status'] === 'sent' && strtotime($row['timestamp']) === $ts && $row['sender_type'] === null,
+        'on the last look it is recorded in Sadia’s chat as “sent outside the inbox”, at the time Meta reported');
+    $webhook($statusHook($ch, 'wamid.T52.N8N1', 'delivered', $phone, $ts + 5)); $webhook($statusHook($ch, 'wamid.T52.N8N1', 'read', $phone, $ts + 9)); $worker();
+    t_ok($one('SELECT status FROM messages WHERE wamid=?', ['wamid.T52.N8N1']) === 'read' && (int)$one('SELECT COUNT(*) FROM messages WHERE wamid=?', ['wamid.T52.N8N1']) === 1, 'its later delivered / read ticks update the same message (no duplicates)');
+    $j = $app->json('/api/messages?conversation_id=' . $cv);
+    $items = $j['messages'] ?? $j['items'] ?? [];
+    $ext = array_values(array_filter($items, fn($x) => ($x['type'] ?? '') === 'external'));
+    t_ok(count($ext) === 1 && $ext[0]['dir'] === 'out' && $ext[0]['status'] === 'read', 'the inbox thread returns it as an outgoing message ' . json_encode(array_keys($j)));
+
+    // 2) a person replying from the WhatsApp Business app (smb_message_echoes) — text included
+    $echo = fn(string $wamid, string $text, int $t) => ['object' => 'whatsapp_business_account', 'entry' => [['id' => $ch['waba'], 'changes' => [['field' => 'smb_message_echoes', 'value' => [
+        'messaging_product' => 'whatsapp', 'metadata' => ['display_phone_number' => $ch['display'] ?? '', 'phone_number_id' => $ch['pnid']],
+        'message_echoes' => [['from' => $ch['display'] ?? '15550001', 'to' => $phone, 'id' => $wamid, 'timestamp' => (string)$t, 'type' => 'text', 'text' => ['body' => $text]]]]]]]]];
+    $webhook($echo('wamid.T52.PHONE1', 'Fees are 5000, I am the owner', time())); $worker();
+    $p1 = $all('SELECT * FROM messages WHERE wamid=?', ['wamid.T52.PHONE1'])[0] ?? [];
+    t_ok(($p1['message_body'] ?? '') === 'Fees are 5000, I am the owner' && $p1['direction'] === 'out' && $p1['sender_type'] === 'agent' && $p1['sent_by_user_id'] === null && (int)$p1['conversation_id'] === $cv, 'a reply typed on the phone’s WhatsApp Business app is stored with its text in the same chat');
+    $webhook($echo('wamid.T52.N8N1', 'This one was from the phone too', time())); $worker();
+    t_ok($one('SELECT CONCAT(message_type,"|",message_body,"|",sender_type) FROM messages WHERE wamid=?', ['wamid.T52.N8N1']) === 'text|This one was from the phone too|agent', 'if the echo arrives for a message already shown as “outside the inbox”, its text is filled in');
+
+    // 3) the inbox's own sends never turn into duplicates
+    $mid = (int)$one("SELECT id FROM messages WHERE conversation_id=? AND direction='in' ORDER BY id DESC LIMIT 1", [$cv]);
+    $pdo->prepare('INSERT INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,status) SELECT conversation_id,channel_id,contact_id,"wamid.T52.LATE","out","external","delivered" FROM messages WHERE id=?')->execute([$mid]);
+    $pdo->prepare('INSERT INTO messages (conversation_id,channel_id,contact_id,direction,message_type,message_body,status,sender_type) SELECT conversation_id,channel_id,contact_id,"out","text","Our own late send","pending","agent" FROM messages WHERE id=?')->execute([$mid]);
+    $own = (int)$pdo->lastInsertId();
+    [$o] = $run([$php, '-r', 'require "app/bootstrap.php"; App\Services\ConversationService::markSent(' . $own . ', "wamid.T52.LATE"); echo "ok";']);
+    t_ok(trim($o) === 'ok' && (int)$one('SELECT COUNT(*) FROM messages WHERE wamid=?', ['wamid.T52.LATE']) === 1 && (int)$one('SELECT id FROM messages WHERE wamid=?', ['wamid.T52.LATE']) === $own, 'if the inbox’s own (slow) send gets a wamid that was already shown as “outside the inbox”, the placeholder is replaced by the real message');
+
+    // 4) labels: AI / automatic / agent / phone / outside
+    $machine = new Client($appBase, 'n8n-machine52', $tmp);
+    $app->form('/channels/automation', ['id' => $ch['id'], 'mode' => 'ai']);
+    $pdo->prepare('UPDATE conversations SET ai_paused=0 WHERE id=?')->execute([$cv]);
+    $customerWrites($ch, $phone, 'Sadia', 'and the timing?', 'wamid.T52.IN2');
+    $machine->req('POST', '/api/n8n/reply', ['raw' => json_encode(['reply_id' => 't52-ai-0001', 'conversation_id' => $cv, 'contact_id' => (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cv]), 'channel_id' => (int)$ch['id'], 'phone' => $phone, 'text' => 'Classes are 9 to 2.']), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    $app->api('/api/send', ['conversation_id' => $cv, 'text' => 'Agent here']);
+    $j = $app->json('/api/messages?conversation_id=' . $cv); $items = $j['messages'] ?? $j['items'] ?? [];
+    $by = []; foreach ($items as $x) if (($x['dir'] ?? '') === 'out') $by[] = ($x['by'] ?? '-') . ($x['sender'] ? ':user' : '');
+    t_ok(in_array('ai', $by, true) && in_array('agent:user', $by, true) && in_array('agent', $by, true), 'the thread tells who sent each message: AI, an inbox agent (with name), or the WhatsApp app ' . json_encode($by));
+    $js = (string)file_get_contents(__DIR__ . '/../public/assets/js/inbox.js');
+    t_ok(str_contains($js, 'AI assistant') && str_contains($js, 'Sent from the WhatsApp app') && str_contains($js, 'Sent outside the inbox') && str_contains($js, 'Automatic reply'), 'the inbox labels AI, automatic, phone and outside-the-inbox messages');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

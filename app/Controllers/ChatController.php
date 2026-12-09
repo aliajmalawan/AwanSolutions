@@ -8,7 +8,7 @@ use App\Services\{AuditService, ConversationService, MediaService};
 class ChatController
 {
     /** Thread rows: a message with its (optional) media row and sender name, under the keys inbox.js expects. */
-    private const MSG_SELECT = 'SELECT m.id, m.direction, m.message_type AS type, m.message_body AS body, m.status, m.error_message AS error, m.is_auto,
+    private const MSG_SELECT = 'SELECT m.id, m.direction, m.message_type AS type, m.message_body AS body, m.status, m.error_message AS error, m.is_auto, m.sender_type,
             m.timestamp AS at_ts, m.media_id, mm.storage_path AS media_path, mm.mime_type AS media_mime, mm.file_name AS media_filename, mm.file_size AS media_size, u.name AS sender
         FROM messages m LEFT JOIN message_media mm ON mm.message_id=m.id LEFT JOIN users u ON u.id=m.sent_by_user_id';
     public function index(): void
@@ -590,6 +590,7 @@ class ChatController
             'internal' => false,
             'auto' => (bool)($m['is_auto'] ?? 0),
             'sender' => $m['sender'] ?? null,
+            'by' => $m['sender_type'] ?? null, // customer | agent | automation | ai (agent without a user = sent from the WhatsApp app)
             'at' => date('c', strtotime($m['at_ts'])),
             'media_url' => $hasMedia ? url('/media?id=' . (int)$m['id']) : null,
             'media_state' => $state,

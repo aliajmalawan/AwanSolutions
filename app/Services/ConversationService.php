@@ -19,7 +19,7 @@ class ConversationService
      * errors are collected and thrown at the end, and because every step is idempotent the whole event can be retried safely.
      * @return array{known:int,unknown:int,messages:int,statuses:int,templates:int,deferred:int}
      */
-    public function handlePayload(array $payload): array
+    public function handlePayload(array $payload, bool $finalTry = false): array
     {
         $r = ['known' => 0, 'unknown' => 0, 'messages' => 0, 'statuses' => 0, 'templates' => 0, 'deferred' => 0];
         $errors = [];
@@ -31,6 +31,16 @@ class ConversationService
                 if ($field === 'message_template_status_update') {
                     try { if ($this->handleTemplateStatus($wabaId, $v)) $r['templates']++; }
                     catch (\Throwable $e) { $errors[] = "template update: " . $e->getMessage(); }
+                    continue;
+                }
+                if ($field === 'smb_message_echoes') { // messages a person sent from the WhatsApp Business app on the phone (coexistence numbers)
+                    $ch = ($p = $v['metadata']['phone_number_id'] ?? null) ? Channel::findByPhoneNumberId((string)$p) : null;
+                    if (!$ch) { $r['unknown']++; continue; }
+                    $r['known']++;
+                    foreach ($v['message_echoes'] ?? [] as $e) {
+                        try { $this->handleEcho($ch, $e); $r['messages']++; }
+                        catch (\Throwable $ex) { $errors[] = 'echo ' . ($e['id'] ?? '?') . ': ' . $ex->getMessage(); }
+                    }
                     continue;
                 }
                 if ($field !== 'messages') continue; // other fields are stored for debugging but need no action
@@ -50,7 +60,7 @@ class ConversationService
                     catch (\Throwable $e) { $errors[] = 'message ' . ($m['id'] ?? '?') . ': ' . $e->getMessage(); }
                 }
                 foreach ($v['statuses'] ?? [] as $s) {
-                    try { if ($this->handleStatus($s)) $r['statuses']++; else $r['deferred']++; }
+                    try { if ($this->handleStatus($s, $channel, $finalTry)) $r['statuses']++; else $r['deferred']++; }
                     catch (\Throwable $e) { $errors[] = 'status ' . ($s['id'] ?? '?') . ': ' . $e->getMessage(); }
                 }
             }
@@ -177,8 +187,10 @@ class ConversationService
      * Apply a sent / delivered / read / failed status.
      * @return bool false when the message is not (yet) known, so the caller can look again shortly
      *              (a status can arrive before our own send call has stored the message id)
+     * When it is still unknown on the last try ($finalTry) the message was sent OUTSIDE this inbox (n8n's own WhatsApp node,
+     * the WhatsApp Business app, another tool): it is recorded in the customer's chat so the thread is complete.
      */
-    private function handleStatus(array $s): bool
+    private function handleStatus(array $s, ?array $channel = null, bool $finalTry = false): bool
     {
         $id = $s['id'] ?? null;
         $new = $s['status'] ?? null;
@@ -186,7 +198,11 @@ class ConversationService
         $st = db()->prepare('SELECT id,status FROM messages WHERE wamid=?');
         $st->execute([$id]);
         $row = $st->fetch();
-        if (!$row) return false;
+        if (!$row) {
+            if (!$finalTry || !$channel) return false;
+            $this->recordExternal($channel, $s);
+            return true;
+        }
         $err = null; $code = null;
         if ($new === 'failed') {
             $e = $s['errors'][0] ?? [];
@@ -206,6 +222,59 @@ class ConversationService
         if (!$advance) return true;
         RealtimePublisher::publish('message.status', ['message_id' => (int)$row['id'], 'status' => $new]);
         return true;
+    }
+
+    /**
+     * A message sent to the customer from outside the inbox, known only from Meta's status webhook: Meta does not include the text
+     * of messages another tool sent, so the thread shows that a message went out, when, and whether it was delivered / read.
+     */
+    private function recordExternal(array $channel, array $s): void
+    {
+        $wamid = (string)($s['id'] ?? ''); $to = preg_replace('/\D/', '', (string)($s['recipient_id'] ?? ''));
+        if ($wamid === '' || strlen($to) < 8) return;
+        $status = (string)$s['status'];
+        $when = isset($s['timestamp']) && ctype_digit((string)$s['timestamp']) ? date('Y-m-d H:i:s', (int)$s['timestamp']) : date('Y-m-d H:i:s');
+        $contactId = $this->upsertContact($to);
+        $convId = $this->upsertConversation((int)$channel['id'], $contactId);
+        $err = null;
+        if ($status === 'failed') { $e = $s['errors'][0] ?? []; $err = MetaApiException::explain(isset($e['code']) ? (int)$e['code'] : null, (string)($e['title'] ?? 'Delivery failed'), (string)($e['error_data']['details'] ?? '')); }
+        $pdo = db();
+        $ins = $pdo->prepare('INSERT IGNORE INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,status,error_message,timestamp,created_at,is_auto,sender_type)
+                              VALUES (?,?,?,?,"out","external",NULL,?,?,?,?,0,NULL)');
+        $ins->execute([$convId, $channel['id'], $contactId, $wamid, $status, $err, $when, $when]);
+        $st = $pdo->prepare('SELECT id, status FROM messages WHERE wamid=?'); $st->execute([$wamid]);
+        $row = $st->fetch(); if (!$row) return;
+        self::logStatus((int)$row['id'], $wamid, $status, $when);
+        if ($ins->rowCount() === 0) { $this->handleStatus($s); return; } // created a moment ago by another status of the same message
+        $pdo->prepare('UPDATE conversations SET last_message_at=?, last_message_preview=? WHERE id=? AND (last_message_at IS NULL OR last_message_at<=?)')
+            ->execute([$when, self::preview('external', null), $convId, $when]);
+        RealtimePublisher::publish("conversation.$convId", ['event' => 'message.created', 'direction' => 'out']);
+        RealtimePublisher::publish('inbox', ['conversation_id' => $convId, 'channel_id' => (int)$channel['id']]);
+    }
+
+    /** A message a person sent from the WhatsApp Business app on the phone (Meta "smb_message_echoes"): stored with its text. */
+    private function handleEcho(array $channel, array $e): void
+    {
+        $wamid = (string)($e['id'] ?? ''); $to = preg_replace('/\D/', '', (string)($e['to'] ?? ''));
+        if ($wamid === '' || strlen($to) < 8) return;
+        $type = preg_match('/^[a-z_]{2,20}$/', (string)($e['type'] ?? '')) ? (string)$e['type'] : 'text';
+        $body = $type === 'text' ? (string)($e['text']['body'] ?? '') : (string)($e[$type]['caption'] ?? '');
+        $when = isset($e['timestamp']) && ctype_digit((string)$e['timestamp']) ? date('Y-m-d H:i:s', (int)$e['timestamp']) : date('Y-m-d H:i:s');
+        $pdo = db();
+        $st = $pdo->prepare('SELECT id, message_type FROM messages WHERE wamid=?'); $st->execute([$wamid]);
+        if ($cur = $st->fetch()) { // already known from its status: fill in the text now
+            if ($cur['message_type'] === 'external') $pdo->prepare('UPDATE messages SET message_type=?, message_body=?, sender_type="agent" WHERE id=?')->execute([$type, $body !== '' ? $body : null, $cur['id']]);
+            return;
+        }
+        $contactId = $this->upsertContact($to);
+        $convId = $this->upsertConversation((int)$channel['id'], $contactId);
+        $pdo->prepare('INSERT IGNORE INTO messages (conversation_id,channel_id,contact_id,wamid,direction,message_type,message_body,status,timestamp,created_at,is_auto,sender_type,sent_by_user_id)
+                       VALUES (?,?,?,?,"out",?,?,"sent",?,?,0,"agent",NULL)')->execute([$convId, $channel['id'], $contactId, $wamid, $type, $body !== '' ? $body : null, $when, $when]);
+        $st->execute([$wamid]); if ($id = $st->fetchColumn()) self::logStatus((int)$id, $wamid, 'sent', $when);
+        $pdo->prepare('UPDATE conversations SET last_message_at=?, last_message_preview=? WHERE id=? AND (last_message_at IS NULL OR last_message_at<=?)')
+            ->execute([$when, self::preview($type, $body), $convId, $when]);
+        RealtimePublisher::publish("conversation.$convId", ['event' => 'message.created', 'direction' => 'out']);
+        RealtimePublisher::publish('inbox', ['conversation_id' => $convId, 'channel_id' => (int)$channel['id']]);
     }
 
     // ---- shared helpers -------------------------------------------------------
@@ -236,6 +305,12 @@ class ConversationService
     public static function markSent(int $messageId, string $wamid): void
     {
         db_transaction(function () use ($messageId, $wamid) {
+            // a very late send call whose status was already recorded as "sent outside the inbox": keep our own message, drop the placeholder
+            $x = db()->prepare('SELECT id FROM messages WHERE wamid=? AND id<>? AND message_type="external"'); $x->execute([$wamid, $messageId]);
+            if ($ext = (int)$x->fetchColumn()) {
+                db()->prepare('UPDATE IGNORE message_status_logs SET message_id=? WHERE message_id=?')->execute([$messageId, $ext]);
+                db()->prepare('DELETE FROM messages WHERE id=?')->execute([$ext]);
+            }
             db()->prepare('UPDATE messages SET wamid=?, status="sent", error_message=NULL WHERE id=?')->execute([$wamid, $messageId]);
             self::logStatus($messageId, $wamid, 'sent');
         });
@@ -278,6 +353,7 @@ class ConversationService
     public static function preview(string $type, ?string $body): string
     {
         $icons = ['image' => '📷 Photo', 'video' => '🎥 Video', 'audio' => '🎤 Audio', 'document' => '📄 Document', 'sticker' => 'Sticker', 'template' => '📋 Template'];
+        if ($type === 'external') return '↗ Message sent outside the inbox';
         $b = trim((string)$body);
         if (isset($icons[$type])) return $b !== '' ? "{$icons[$type]}: " . mb_substr($b, 0, 120) : $icons[$type];
         return $b !== '' ? mb_substr($b, 0, 160) : 'Unsupported message';

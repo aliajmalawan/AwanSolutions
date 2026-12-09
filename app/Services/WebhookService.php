@@ -79,7 +79,7 @@ class WebhookService
         try {
             $data = json_decode($row['payload'], true);
             if (!is_array($data)) throw new \RuntimeException('Invalid JSON payload');
-            $r = (new ConversationService())->handlePayload($data);
+            $r = (new ConversationService())->handlePayload($data, $attempts >= 4); // last look: unknown outgoing messages were sent outside the inbox
 
             if ($r['deferred'] > 0 && $attempts < 4) {
                 // e.g. a delivery status that raced ahead of our own "sent" bookkeeping: look again shortly
@@ -87,7 +87,7 @@ class WebhookService
             } elseif ($r['known'] === 0 && $r['unknown'] > 0) {
                 $this->finish($id, 'ignored', 'No connected channel matches this phone_number_id');
             } else {
-                $this->finish($id, 'processed', $r['deferred'] ? "{$r['deferred']} status update(s) for messages not sent from this inbox ignored" : null);
+                $this->finish($id, 'processed', $r['deferred'] ? "{$r['deferred']} status update(s) could not be matched to a customer and were ignored" : null);
             }
             return true;
         } catch (\Throwable $e) {

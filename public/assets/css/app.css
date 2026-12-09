@@ -1266,3 +1266,9 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
   .ai-hist-search { flex-wrap:wrap; } .ai-hist-search .ai-search { flex-basis:100%; }
 }
 @media (max-width:575.98px) { .ai-depts { display:flex; overflow-x:auto; scroll-snap-type:x proximity; padding-bottom:.3rem; } .ai-dept-card { flex:0 0 78%; scroll-snap-align:start; } }
+
+/* ---- Inbox: who sent an outgoing message ---- */
+.msg.out .ai-tag { color:#A5F3FC; font-weight:700; letter-spacing:.02em; }
+.msg.out .phone-tag { color:#BBF7D0; font-weight:700; letter-spacing:.02em; }
+.msg.out .ext-tag { color:#E2E8F0; font-weight:700; letter-spacing:.02em; }
+.msg.out .sender i { margin-right:.2rem; }
