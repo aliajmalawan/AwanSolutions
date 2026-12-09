@@ -17,6 +17,7 @@ $sections = [
     'Workspace' => [
         ['dashboard', '/',          'fa-gauge-high',     'Dashboard',            null],
         ['inbox',     '/inbox',     'fa-comments',       'Live Inbox',           null],
+        ['ai',        '/ai-employees','fa-user-astronaut','AI Employees',        'reports.view|automation.manage'],
     ],
     'Manage' => [
         ['channels',  '/channels',  'fa-mobile-screen',  'Channels',   'channels.view'],

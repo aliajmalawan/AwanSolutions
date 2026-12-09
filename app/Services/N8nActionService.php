@@ -20,6 +20,8 @@ class N8nActionService
             . 'header (optional text, max 60, no variables), footer (optional, max 60), buttons (optional array of {type: QUICK_REPLY|URL|PHONE_NUMBER, '
             . 'text (max 25), value (https URL or phone with country code; empty for QUICK_REPLY)}), channel_id (optional; default number when omitted).',
         'template_status' => 'Fetch templates from Meta (sync) and return their approval status. params: name (optional filter), channel_id (optional).',
+        'escalate'        => 'Hand a WhatsApp conversation to a human agent: the AI stops replying in it, the chat is flagged for follow-up in the inbox and the escalation '
+            . 'appears on the AI Employees dashboard. params: conversation_id (required), reason (optional, max 200 chars, shown to the agent).',
     ];
 
     /** @return array{0:int,1:array} */
@@ -31,6 +33,7 @@ class N8nActionService
                 'list_channels'   => [200, ['ok' => true, 'channels' => self::channels()]],
                 'create_template' => self::createTemplate($params),
                 'template_status' => self::templateStatus($params),
+                'escalate'        => self::escalate($params),
                 default           => [422, ['ok' => false, 'error' => "Unknown action: $action", 'actions' => array_keys(self::ACTIONS)]],
             };
         } catch (\InvalidArgumentException $e) {
@@ -39,6 +42,23 @@ class N8nActionService
             log_error('n8n action ' . $action . ' failed: ' . $e->getMessage());
             return [502, ['ok' => false, 'error' => $e->getMessage()]];
         }
+    }
+
+    /** The AI hands a conversation to a human (also recorded as an "escalated" event on the CSR agent by N8nService::pauseAi). */
+    private static function escalate(array $p): array
+    {
+        $conv = (int)($p['conversation_id'] ?? 0);
+        $reason = trim(mb_substr(preg_replace('/\s+/', ' ', (string)($p['reason'] ?? '')), 0, 200));
+        if ($conv < 1) throw new \InvalidArgumentException('conversation_id is required');
+        $st = db()->prepare('SELECT id FROM conversations WHERE id=?'); $st->execute([$conv]);
+        if (!$st->fetchColumn()) return [404, ['ok' => false, 'error' => 'Conversation not found']];
+        $paused = N8nService::pauseAi($conv, 'ai_escalated', $reason ?: null);
+        if ($paused) {
+            db()->prepare('INSERT INTO internal_notes (conversation_id,user_id,note) VALUES (?,NULL,?)')->execute([$conv, 'AI assistant escalated this conversation to a human' . ($reason ? ': ' . $reason : '.')]);
+            db()->prepare("UPDATE conversations SET follow_up_at=COALESCE(follow_up_at, NOW()), follow_up_reason=COALESCE(follow_up_reason, ?) WHERE id=?")->execute([mb_substr('AI escalated' . ($reason ? ': ' . $reason : ''), 0, 160), $conv]);
+            RealtimePublisher::publish('inbox', ['conversation_id' => $conv, 'event' => 'conversation.escalated']);
+        }
+        return [200, ['ok' => true, 'conversation_id' => $conv, 'escalated' => $paused, 'already_with_human' => !$paused]];
     }
 
     private static function channels(): array

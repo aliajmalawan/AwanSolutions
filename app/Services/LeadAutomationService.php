@@ -320,6 +320,8 @@ final class LeadAutomationService
             ConversationService::markFailed($mid, $e->getMessage());
             self::settle((int)$row['id'], 'failed', 'send_failed', redact_secrets($e->getMessage()));
             log_error("lead follow-up {$row['id']} send failed: " . redact_secrets($e->getMessage()));
+            AiAgentService::recordFromSource('lead_followup', 'followup:' . $row['id'], ['title' => ((int)$row['step'] === 0 ? 'First message to ' : 'Follow-up #' . (int)$row['step'] . ' to ') . ($val['name'] ?: '+' . $contact['wa_id']),
+                'kind' => 'followup', 'status' => 'failed', 'conversation_id' => $convId, 'error' => $e->getMessage(), 'refs' => [['lead_followup', $row['id']], ['inbox_message', $mid]]]);
             return false;
         }
         try {
@@ -332,6 +334,9 @@ final class LeadAutomationService
             log_error('lead follow-up bookkeeping failed: ' . $e->getMessage());
             try { $pdo->prepare("UPDATE lead_followups SET status='sent', message_id=?, sent_at=NOW(), locked_at=NULL WHERE id=?")->execute([$mid, $row['id']]); } catch (\Throwable) {}
         }
+        AiAgentService::recordFromSource('lead_followup', 'followup:' . $row['id'], ['title' => ((int)$row['step'] === 0 ? 'First message to ' : 'Follow-up #' . (int)$row['step'] . ' to ') . ($val['name'] ?: '+' . $contact['wa_id']),
+            'kind' => 'followup', 'status' => 'completed', 'conversation_id' => $convId, 'input' => 'Template ' . $tpl['name'], 'output' => $body,
+            'refs' => [['lead_followup', $row['id']], ['inbox_message', $mid], ['whatsapp_message', $wamid]]]);
         if ((int)$row['step'] === 0) N8nService::enqueueLead($convId, $contactId, $mid, self::SOURCE, (string)$row['external_id']);   // optional, default off; see N8nService::enqueueLead
         RealtimePublisher::publish("conversation.$convId", ['event' => 'message.created', 'direction' => 'out']);
         RealtimePublisher::publish('inbox', ['conversation_id' => $convId, 'channel_id' => $channelId]);

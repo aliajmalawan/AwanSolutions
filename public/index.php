@@ -33,7 +33,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 foreach ($routes as $r) {
     [$m, $uri, $handler] = $r;
     if ($m === $method && $uri === $path) {
-        if ($method === 'POST' && !in_array($path, ['/api/n8n/reply', '/api/n8n/action'], true) && !csrf_valid()) { // n8n machine endpoints are authenticated by Header Auth instead
+        if ($method === 'POST' && !in_array($path, ['/api/n8n/reply', '/api/n8n/action', '/api/n8n/agent-task'], true) && !csrf_valid()) { // n8n machine endpoints are authenticated by Header Auth instead
             if (is_ajax()) json_out(['ok' => false, 'error' => 'Session expired. Reload the page.'], 403);
             abort(403, 'Your session expired or the form was invalid. Go back, reload the page and try again.');
         }

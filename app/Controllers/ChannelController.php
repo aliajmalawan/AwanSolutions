@@ -138,7 +138,7 @@ class ChannelController
         try { $wfs = \App\Services\N8nApiService::inspect(); }
         catch (\Throwable $e) { json_out(['ok' => false, 'configured' => true, 'webhook' => $webhook, 'error' => redact_secrets($e->getMessage())], 502); }
         $chs = array_map(fn($c) => ['id' => (int)$c['id'], 'name' => (string)$c['name'], 'phone_number_id' => (string)$c['phone_number_id']], Channel::all(allowed_channel_ids()));
-        json_out(['ok' => true, 'configured' => true, 'webhook' => $webhook, 'workflows' => $wfs, 'channels' => $chs]);
+        json_out(['ok' => true, 'configured' => true, 'webhook' => $webhook, 'workflows' => $wfs, 'channels' => $chs, 'read_only' => !\App\Services\N8nApiService::writesEnabled()]);
     }
 
     /** Push one channel's Phone Number ID (and optionally its access token) into the selected n8n workflows. */
@@ -150,6 +150,7 @@ class ChannelController
         $ids = array_values(array_filter(array_map('strval', (array)($_POST['workflow_ids'] ?? []))));
         $pushToken = (string)input('push_token') === '1';
         if ($why = \App\Services\N8nApiService::problem()) { flash('danger', $why); redirect($this->back()); }
+        if (!\App\Services\N8nApiService::writesEnabled()) { flash('warning', 'Read-only: this server never changes n8n workflows or credentials (N8N_WORKFLOW_WRITES is off). Nothing was changed.'); redirect($this->back()); }
         if (strlen($from) < 5 || $to === '') { flash('danger', 'Choose which Phone Number ID n8n currently uses.'); redirect($this->back()); }
         if (!$ids) { flash('warning', 'Select at least one workflow.'); redirect($this->back()); }
 

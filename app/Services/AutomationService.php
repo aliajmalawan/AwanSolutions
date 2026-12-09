@@ -130,9 +130,11 @@ class AutomationService
             ConversationService::markSent($mid, $wamid);
             $pdo->prepare('UPDATE conversations SET last_message_at=NOW(), last_message_preview=? WHERE id=?')
                 ->execute([ConversationService::preview('text', $text), $convId]);
+            AiAgentService::recordFromSource('rules', 'auto:' . $mid, ['title' => 'Automatic reply to +' . $waId, 'kind' => 'auto_reply', 'status' => 'completed', 'conversation_id' => $convId, 'output' => $text, 'duration_ms' => 0, 'refs' => [['inbox_message', $mid], ['whatsapp_message', $wamid]]]);
         } catch (\Throwable $e) {
             ConversationService::markFailed($mid, $e->getMessage());
             log_error("auto-reply failed (conv $convId): " . $e->getMessage());
+            AiAgentService::recordFromSource('rules', 'auto:' . $mid, ['title' => 'Automatic reply to +' . $waId, 'kind' => 'auto_reply', 'status' => 'failed', 'conversation_id' => $convId, 'output' => $text, 'error' => $e->getMessage(), 'refs' => [['inbox_message', $mid]]]);
         }
     }
 }

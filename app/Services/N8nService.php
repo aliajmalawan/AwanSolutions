@@ -115,11 +115,16 @@ class N8nService
     }
 
     // ------------------------------------------------------------------ AI pause / resume (human takeover)
-    public static function pauseAi(int $convId, string $reason): void
+    /** @return bool true when this call paused it (false: already paused, or failed) */
+    public static function pauseAi(int $convId, string $reason, ?string $detail = null): bool
     {
         try {
-            db()->prepare('UPDATE conversations SET ai_paused=1, ai_paused_reason=?, ai_paused_at=NOW() WHERE id=? AND ai_paused=0')->execute([mb_substr($reason, 0, 40), $convId]);
-        } catch (\Throwable $e) { log_error('ai pause failed: ' . $e->getMessage()); }
+            $u = db()->prepare('UPDATE conversations SET ai_paused=1, ai_paused_reason=?, ai_paused_at=NOW() WHERE id=? AND ai_paused=0');
+            $u->execute([mb_substr($reason, 0, 40), $convId]);
+            if ($u->rowCount() !== 1) return false;
+            if ($reason !== 'opted_out') AiAgentService::escalated($convId, $reason, $detail); // the AI's conversation went to a human (an opt-out is not an escalation)
+            return true;
+        } catch (\Throwable $e) { log_error('ai pause failed: ' . $e->getMessage()); return false; }
     }
 
     public static function resumeAi(int $convId): void
@@ -201,6 +206,11 @@ class N8nService
         if (self::aiAllowed($r) !== null) return;
         $eventId = self::uuidFrom('message.received|' . $r['wamid']); // deterministic: a re-processed webhook can never queue a second event
         self::enqueue($eventId, 'message.received', (int)$r['conversation_id'], $messageId, self::envelope($eventId, 'message.received', date('c', strtotime((string)$r['timestamp'])), self::messageBody($r)));
+        $who = $r['contact_name'] ?: '+' . $r['wa_id'];
+        AiAgentService::recordFromSource('n8n_reply', 'in:' . $messageId, ['title' => 'Answer ' . $who, 'kind' => 'reply', 'status' => 'queued',
+            'conversation_id' => (int)$r['conversation_id'], 'input' => (string)$r['message_body'],
+            'refs' => [['n8n_event', $eventId], ['inbox_message', $messageId], ['whatsapp_message', $r['wamid']]],
+            'note' => "Received a WhatsApp message from $who: “" . mb_strimwidth(preg_replace('/\s+/', ' ', (string)$r['message_body']), 0, 120, '…') . '” — queued for n8n']);
     }
 
     /**
@@ -287,6 +297,8 @@ class N8nService
             $r = $m->fetch();
             if (!$r || ($why = self::aiAllowed($r)) !== null) {
                 self::finish($id, 'skipped', null, 'Not delivered: ' . ($why ?? 'message no longer exists'));
+                AiAgentService::recordFromSource('n8n_reply', 'in:' . $row['message_id'], ['status' => 'cancelled', 'error' => $e2 = 'Not sent to the AI: ' . str_replace('_', ' ', $why ?? 'message no longer exists'),
+                    'note' => 'Cancelled before n8n received it — ' . $e2], true);
                 return false;
             }
         }
@@ -311,11 +323,22 @@ class N8nService
         $err = $resp === false ? curl_error($ch) : null;
         curl_close($ch);
 
-        if ($http >= 200 && $http < 300) { self::finish($id, 'sent', $http, null); return true; }
+        $isMsg = $row['event_type'] === 'message.received' && $row['message_id'];
+        if ($http >= 200 && $http < 300) {
+            self::finish($id, 'sent', $http, null);
+            if ($isMsg) AiAgentService::recordFromSource('n8n_reply', 'in:' . $row['message_id'], ['status' => 'running',
+                'note' => "Started processing: n8n accepted the message (HTTP $http, attempt " . (int)$row['attempts'] . ') — waiting for the AI reply'], true);
+            return true;
+        }
 
         $permanent = $http >= 400 && $http < 500 && !in_array($http, [408, 425, 429], true); // n8n rejected it: retrying the same body cannot help
         $msg = $err ? 'Connection error: ' . mb_substr(redact_secrets($err), 0, 300) : "n8n answered HTTP $http";
-        if ($permanent || (int)$row['attempts'] >= self::MAX_ATTEMPTS) { self::finish($id, 'failed', $http ?: null, $msg); return false; }
+        if ($permanent || (int)$row['attempts'] >= self::MAX_ATTEMPTS) {
+            self::finish($id, 'failed', $http ?: null, $msg);
+            if ($isMsg) AiAgentService::recordFromSource('n8n_reply', 'in:' . $row['message_id'], ['status' => 'failed', 'error' => 'Could not reach n8n: ' . $msg,
+                'note' => 'Error: could not deliver the message to n8n after ' . (int)$row['attempts'] . ' attempt(s) — ' . $msg], true);
+            return false;
+        }
         $delay = self::BACKOFF[min((int)$row['attempts'], count(self::BACKOFF)) - 1];
         db()->prepare("UPDATE n8n_outbox SET status='pending', locked_at=NULL, last_http_status=?, last_error=?, next_attempt_at=NOW() + INTERVAL ? SECOND WHERE id=?")
             ->execute([$http ?: null, $msg, $delay, $id]);
@@ -537,6 +560,8 @@ class N8nService
         } catch (\Throwable $e) {
             ConversationService::markFailed($mid, $e->getMessage());
             self::setReply($replyId, 'failed', null, $e->getMessage());
+            AiAgentService::finishConversationTask($convId, 'failed', $replyId, $text, 'WhatsApp send failed: ' . $e->getMessage(), null,
+                'Error: the AI reply could not be sent on WhatsApp — ' . mb_strimwidth(redact_secrets($e->getMessage()), 0, 200, '…'), [['inbox_message', $mid]]);
             log_error("n8n reply failed (conv $convId, reply $replyId): " . redact_secrets($e->getMessage()));
             return [502, ['ok' => false, 'error' => 'WhatsApp send failed: ' . mb_substr(redact_secrets($e->getMessage()), 0, 300), 'retryable' => false]];
         }
@@ -553,6 +578,10 @@ class N8nService
             log_error("n8n reply bookkeeping failed (message $mid): " . $e->getMessage());
             try { $pdo->prepare('UPDATE messages SET wamid=?, status="sent" WHERE id=? AND wamid IS NULL')->execute([$wamid, $mid]); self::setReply($replyId, 'sent', $wamid, null); } catch (\Throwable) {}
         }
+        $to = ($now['contact_name'] ?? '') ?: '+' . $now['wa_id'];
+        AiAgentService::finishConversationTask($convId, 'completed', $replyId, $out['body'], null, 'Replied to ' . $to . ($out['type'] === 'template' ? ' (template, after 24 h)' : ''),
+            "Completed: reply delivered to $to on WhatsApp" . ($out['type'] === 'template' ? " inside template “{$out['template']}” (after 24 h)" : '') . ' — accepted by Meta',
+            [['inbox_message', $mid], ['whatsapp_message', $wamid]]);
         RealtimePublisher::publish("conversation.$convId", ['event' => 'message.created', 'direction' => 'out']);
         RealtimePublisher::publish('inbox', ['conversation_id' => $convId, 'channel_id' => $channelId]);
         return [200, ['ok' => true, 'duplicate' => false, 'reply_id' => $replyId, 'conversation_id' => $convId, 'message_id' => $mid, 'wamid' => $wamid, 'sent_as' => $out['type'], 'template' => $out['template']]];

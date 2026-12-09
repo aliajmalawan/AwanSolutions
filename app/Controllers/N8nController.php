@@ -1,12 +1,13 @@
 <?php
 namespace App\Controllers;
 
-use App\Services\{ApiLogService, N8nActionService, N8nService};
+use App\Services\{AiAgentService, ApiLogService, N8nActionService, N8nService};
 
 /**
  * Machine endpoints for n8n:
  *   POST /api/n8n/reply   — send an AI reply into a conversation (N8nService::processReply)
  *   POST /api/n8n/action  — run an owner/admin action on the inbox, e.g. create a template (N8nActionService::run)
+ *   POST /api/n8n/agent-task — an AI employee reports a task, progress, log line or hand-off (AiAgentService::handleApi)
  * Authenticated by the shared X-Awan-Signature Header Auth credential, not by a browser session or CSRF token.
  */
 class N8nController
@@ -32,6 +33,14 @@ class N8nController
 
         [$code, $body] = N8nActionService::run($action, $params);
         ApiLogService::record('in', 'POST', 'api/n8n/action ' . $action, $code, null, $code >= 400 ? (string)($body['error'] ?? '') : null);
+        json_out($body, $code);
+    }
+
+    public function agentTask(): void
+    {
+        $in = $this->authenticatedJson('api/n8n/agent-task');
+        [$code, $body] = AiAgentService::handleApi($in);
+        ApiLogService::record('in', 'POST', 'api/n8n/agent-task', $code, null, $code >= 400 ? (string)($body['error'] ?? '') : null);
         json_out($body, $code);
     }
 

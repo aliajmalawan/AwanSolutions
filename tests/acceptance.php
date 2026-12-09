@@ -45,6 +45,8 @@ $env = array_merge(getenv(), [
     'GRAPH_API_BASE' => $mockBase, 'MOCK_STATE' => $tmp . '/mock', 'SETUP_KEY' => '',
     'N8N_WEBHOOK_URL' => $n8nBase . '/hook', 'N8N_WEBHOOK_SECRET' => $n8nSecret,
     'N8N_API_URL' => $n8nBase, 'N8N_API_KEY' => $rand(32),
+    // the write paths are opted in here so their guards can be tested; TEST 49 checks that both are OFF by default
+    'N8N_WORKFLOW_WRITES' => 'true', 'AI_N8N_CALLBACKS' => 'true',
 ]);
 foreach ($env as $k => $v) putenv("$k=$v");           // this process uses the same settings (to read the test DB, decrypt tokens)
 $php = PHP_BINARY;
@@ -989,7 +991,7 @@ $test(26, 'Channels page: n8n API shows the Phone Number IDs / credentials in us
     $log = $n8nControl('api');
     $put = array_values(array_filter($log, fn($l) => $l['op'] === 'PUT')); $patch = array_values(array_filter($log, fn($l) => $l['op'] === 'PATCH'));
     t_ok(count($put) === 1 && $put[0]['id'] === 'wfMaster' && $put[0]['keys'] === ['name', 'nodes', 'connections', 'settings'], 'the workflow is saved once, with only name/nodes/connections/settings');
-    t_ok(count($patch) === 1 && $patch[0]['id'] === 'CRED1' && $patch[0]['token_sha'] === hash('sha256', $CH[1]['token']) && $patch[0]['partial'] === true, 'the channel’s real access token is pushed to the WhatsApp credential (partial update, once)');
+    t_ok(count($patch) === 0, 'the token is NOT pushed: credential CRED1 is also used by an active workflow, and credentials of active / protected workflows are never changed');
     $j2 = json_decode($app->get('/channels/n8n')['body'], true); $by2 = array_column($j2['workflows'], null, 'id'); $pn2 = $by2['wfMaster']['phone_number_ids']; sort($pn2);
     t_ok($pn2 === ['100000000000001', '999000000000009'], 'only the chosen ID was replaced; the owner-alert node with another ID is untouched');
     $bk = glob(__DIR__ . '/../storage/n8n-backups/workflow-wfMaster-*.json');
@@ -2402,6 +2404,383 @@ $test(45, 'After 24 hours: n8n, inbox and phone #send commands go out inside the
     t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='whatsapp.command_send'") === 1, 'every command send is in the audit log');
     $app->form('/integrations/whatsapp/commands', ['numbers' => '']);
     t_ok($S('wa_command_numbers') === '', 'commands can be switched off again');
+});
+// ---------------------------------------------------------------------------------------------------- TEST 46
+$test(46, 'AI Employees: n8n reports tasks, hand-offs and approvals; WhatsApp AI and rules work is recorded; dashboard and agent pages render', 'auto', function () use ($app, $appBase, $tmp, &$CH, $convId, $customerWrites, $one, $all, $pdo, $n8nSecret) {
+    $machine = new Client($appBase, 'n8n-machine46', $tmp);
+    $api = fn(array $b, ?string $sig = null) => $machine->req('POST', '/api/n8n/agent-task', ['raw' => json_encode($b), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . ($sig ?? $n8nSecret)]]);
+    t_ok((int)$one("SELECT COUNT(*) FROM ai_agents WHERE source IN ('n8n_reply','rules','lead_followup')") === 3, 'the three built-in AI employees are installed by the migration');
+    $csr = $all("SELECT * FROM ai_agents WHERE slug='whatsapp-ai'")[0] ?? [];
+    t_ok(($csr['name'] ?? '') === 'CSR Agent' && $csr['department'] === 'Customer Support' && $csr['model'] === 'Claude' && $csr['platform'] === 'n8n' && $csr['status'] === 'active'
+        && str_contains((string)$csr['responsibilities'], 'Escalation to human agents') && str_contains((string)$csr['responsibilities'], 'Basic troubleshooting'), 'the initial agent is the CSR Agent: Customer Support, Claude, n8n, with its responsibilities');
+    $roles = ['Sales Agent', 'Follow-up Agent', 'Social Media Manager', 'AI Content Creator', 'Software Developer', 'QA Engineer', 'Security Reviewer', 'Software Architect', 'Content Repurposing AI', 'DM Automation Agent'];
+    $planned = $all("SELECT name,department,status,model,last_seen_at FROM ai_agents WHERE status='planned' ORDER BY sort");
+    t_ok(count($planned) === 9 && !array_diff(array_column($planned, 'name'), $roles) && !array_filter($planned, fn($p) => $p['model'] !== null || $p['last_seen_at'] !== null || !$p['department']), 'the future roles are installed as planned (no model, never seen, with a department)');
+    t_ok((int)$one("SELECT COUNT(*) FROM ai_agents WHERE name='Follow-up Agent' AND source='lead_followup'") === 1, 'the existing EduPortal follow-up automation is the Follow-up Agent (no duplicate planned card)');
+
+    $x = $api(['agent' => 'whatsapp-ai', 'action' => 'heartbeat'], 'wrong-secret');
+    t_ok($x['code'] === 401 || $x['code'] === 403, 'a report without the right X-Awan-Signature is refused');
+    $x = $api(['agent' => 'nobody-here', 'external_id' => 'x1', 'title' => 'x']);
+    t_ok($x['code'] === 404 && in_array('whatsapp-ai', $x['json']['agents'] ?? [], true), 'an unknown agent gets 404 with the list of valid agent IDs');
+
+    // hire two employees from the dashboard
+    $app->form('/ai-employees/save', ['name' => 'Test Planner', 'role' => 'Content planner', 'platform' => 'n8n', 'model' => 'GPT-4o', 'icon' => 'fa-calendar', 'color' => '#7C3AED']);
+    $app->form('/ai-employees/save', ['name' => 'Test Designer', 'role' => 'Designer', 'platform' => 'n8n']);
+    $pl = $all("SELECT * FROM ai_agents WHERE name='Test Planner'")[0] ?? []; $ds = $all("SELECT * FROM ai_agents WHERE name='Test Designer'")[0] ?? [];
+    t_ok(($pl['slug'] ?? '') === 'test-planner' && ($ds['slug'] ?? '') === 'test-designer' && $pl['model'] === 'GPT-4o', 'new AI employees are saved with a stable agent ID (slug)');
+    $n0 = (int)$one('SELECT COUNT(*) FROM ai_agents');
+    $app->form('/ai-employees/save', ['name' => '', 'role' => 'x']);
+    t_ok((int)$one('SELECT COUNT(*) FROM ai_agents') === $n0, 'an employee without a name is refused');
+    $app->form('/ai-employees/save', ['id' => $csr['id'], 'name' => 'CSR Agent', 'role' => $csr['role'], 'department' => 'Customer Support', 'model' => 'Claude', 'status' => 'planned']);
+    t_ok($one('SELECT status FROM ai_agents WHERE id=?', [$csr['id']]) === 'active', 'a built-in agent that is already working cannot be turned into a planned role');
+
+    // task lifecycle
+    $x = $api(['agent' => 'test-planner', 'external_id' => 'exec-1', 'status' => 'running']);
+    t_ok($x['code'] === 422, 'a new task without a title is refused');
+    $x = $api(['agent' => 'test-planner', 'external_id' => 'exec-1', 'title' => 'Plan next week', 'kind' => 'content', 'status' => 'running', 'progress' => 30, 'input' => 'Theme: admissions']);
+    $tid = (int)($x['json']['task_id'] ?? 0);
+    t_ok($x['code'] === 200 && ($x['json']['created'] ?? false) === true && $tid > 0, 'n8n creates a task (running, 30%)');
+    $x = $api(['agent' => 'test-planner', 'external_id' => 'exec-1', 'status' => 'needs_approval', 'output' => ['mon' => 'Post A', 'wed' => 'Post B']]);
+    $t = $all('SELECT * FROM ai_agent_tasks WHERE id=?', [$tid])[0] ?? [];
+    t_ok($x['code'] === 200 && ($x['json']['created'] ?? true) === false && (int)$x['json']['task_id'] === $tid && $t['status'] === 'needs_approval' && $t['title'] === 'Plan next week' && str_contains((string)$t['output'], 'Post B'), 'the same external_id updates the task (no duplicate), output is stored');
+    $x = $api(['agent' => 'test-planner', 'external_id' => 'exec-1', 'status' => 'bogus']);
+    t_ok($x['code'] === 422, 'an unknown status is refused');
+
+    // delegation + log
+    $x = $api(['agent' => 'test-designer', 'external_id' => 'd-1', 'title' => 'Design banner', 'status' => 'running', 'parent' => ['agent' => 'test-planner', 'external_id' => 'exec-1']]);
+    $d = $all('SELECT * FROM ai_agent_tasks WHERE id=?', [(int)($x['json']['task_id'] ?? 0)])[0] ?? [];
+    t_ok((int)($d['parent_task_id'] ?? 0) === $tid && (int)$one("SELECT COUNT(*) FROM ai_agent_events WHERE kind='handoff' AND agent_id=? AND to_agent_id=?", [$pl['id'], $ds['id']]) === 1, 'a delegated task is linked to its parent and the hand-off shows in the activity');
+    $x = $api(['agent' => 'test-designer', 'action' => 'log', 'external_id' => 'd-1', 'message' => 'Picked 3 colour palettes']);
+    t_ok($x['code'] === 200 && (int)$one("SELECT COUNT(*) FROM ai_agent_events WHERE message='Picked 3 colour palettes' AND task_id=?", [$d['id'] ?? 0]) === 1, 'log messages are added to the activity feed');
+
+    // pages
+    $pg = $app->get('/ai-employees');
+    t_ok($pg['code'] === 200 && str_contains($pg['body'], 'Test Planner') && str_contains($pg['body'], 'Plan next week') && str_contains($pg['body'], 'CSR Agent'), 'the AI Employees dashboard lists the team and the task board');
+    $cards = []; foreach (preg_split('#(?=<article class="ai-agent )#', $pg['body']) as $chunk) if (preg_match('#<h3><a [^>]+>([^<]+)</a></h3>#', $chunk, $hm)) $cards[html_entity_decode($hm[1])] = substr($chunk, 0, strpos($chunk, '</article>') ?: strlen($chunk));
+    $csrCard = $cards['CSR Agent'] ?? '';
+    t_ok($csrCard && str_contains($csrCard, 'Customer Support') && str_contains($csrCard, 'Claude') && str_contains($csrCard, '>n8n<') && str_contains($csrCard, 'Customer queries') && str_contains($csrCard, 'Current task')
+        && str_contains($csrCard, 'Completed') && str_contains($csrCard, 'Failed') && str_contains($csrCard, 'Last active') && str_contains($csrCard, 'Connection'), 'the CSR Agent profile card shows department, model, platform, connection, responsibilities, current task, counts and last active');
+    $plannedCards = array_intersect_key($cards, array_flip(array_column($planned, 'name')));
+    t_ok(count($plannedCards) === 9 && !array_filter($plannedCards, fn($c) => !str_contains($c, 'state-planned') || !str_contains($c, '>Planned<') || !str_contains($c, 'Not connected') || preg_match('/Connected to n8n|Reporting|Built in · active|>Working<|>Idle</', $c)), 'every planned role is shown as Planned and Not connected — never active, idle or connected');
+    t_ok(str_contains($pg['body'], 'Planned AI employees') && strpos($pg['body'], 'Planned AI employees') > strpos($pg['body'], 'Your AI team'), 'planned roles are listed in their own section after the working team');
+    $kpi = []; preg_match_all('#<b(?: class="[^"]*")?>([\d,]+)</b><span>([^<]+)</span>#', $pg['body'], $mm, PREG_SET_ORDER); foreach ($mm as $m1) $kpi[$m1[2]] = (int)str_replace(',', '', $m1[1]);
+    $dbKpi = ['Total AI agents' => (int)$one('SELECT COUNT(*) FROM ai_agents'), 'Active agents' => (int)$one("SELECT COUNT(*) FROM ai_agents WHERE status='active'"),
+        'Running tasks' => (int)$one("SELECT COUNT(*) FROM ai_agent_tasks WHERE status='running'"), 'Completed tasks' => (int)$one("SELECT COUNT(*) FROM ai_agent_tasks WHERE status='completed'"),
+        'Pending tasks' => (int)$one("SELECT COUNT(*) FROM ai_agent_tasks WHERE status IN ('queued','needs_approval')"), 'Failed tasks' => (int)$one("SELECT COUNT(*) FROM ai_agent_tasks WHERE status='failed'")];
+    t_ok(array_intersect_key($kpi, $dbKpi) == $dbKpi && $dbKpi['Running tasks'] >= 2 && $dbKpi['Pending tasks'] >= 1, 'the six overview cards show the real database numbers ' . json_encode($kpi));
+    $live = $app->req('GET', '/ai-employees', ['headers' => ['X-Partial: ai-live']]);
+    t_ok($live['code'] === 200 && !str_contains($live['body'], '<html') && str_contains($live['body'], 'Test Planner'), 'the live refresh returns only the live section');
+    $v = $app->get('/ai-employees/view?id=' . $pl['id']);
+    t_ok($v['code'] === 200 && str_contains($v['body'], 'test-planner') && str_contains($v['body'], '/api/n8n/agent-task'), 'the agent page shows its agent ID and how to connect it from n8n');
+    $j = $app->json('/ai-employees/task?id=' . $tid);
+    t_ok(($j['ok'] ?? false) === true && ($j['task']['status'] ?? '') === 'needs_approval', 'task details load for the drawer');
+
+    // approval
+    $r = $app->api('/ai-employees/decide', ['id' => $tid, 'decision' => 'approve', 'note' => 'Looks good']);
+    t_ok($r['code'] === 200 && ($r['json']['status'] ?? '') === 'completed' && $one('SELECT decision FROM ai_agent_tasks WHERE id=?', [$tid]) === 'approved', 'approving a task (no callback) completes it');
+    $r = $app->api('/ai-employees/decide', ['id' => $tid, 'decision' => 'reject']);
+    t_ok($r['code'] === 409, 'a task cannot be decided twice');
+    $x = $api(['agent' => 'test-planner', 'action' => 'get', 'external_id' => 'exec-1']);
+    t_ok(($x['json']['task']['decision'] ?? '') === 'approved' && ($x['json']['task']['decision_note'] ?? '') === 'Looks good', 'n8n can read the decision and note back (action "get")');
+    $api(['agent' => 'test-planner', 'external_id' => 'exec-2', 'title' => 'Second plan', 'status' => 'needs_approval']);
+    $t2 = (int)$one("SELECT id FROM ai_agent_tasks WHERE external_id='exec-2'");
+    $r = $app->api('/ai-employees/decide', ['id' => $t2, 'decision' => 'reject', 'note' => 'Too long']);
+    t_ok($r['code'] === 200 && $one('SELECT status FROM ai_agent_tasks WHERE id=?', [$t2]) === 'cancelled', 'rejecting a task cancels it');
+    t_ok((int)$one("SELECT COUNT(*) FROM audit_logs WHERE action IN ('ai.task_approved','ai.task_rejected')") === 2, 'decisions are in the audit log');
+
+    // pause
+    $app->form('/ai-employees/toggle', ['id' => $pl['id']]);
+    $x = $api(['agent' => 'test-planner', 'external_id' => 'exec-3', 'title' => 'While paused']);
+    t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'paused', 'a paused employee\'s reports are refused (409)');
+    $app->form('/ai-employees/toggle', ['id' => $pl['id']]);
+    $app->form('/ai-employees/delete', ['id' => (int)$one("SELECT id FROM ai_agents WHERE source='rules'")]);
+    t_ok((int)$one("SELECT COUNT(*) FROM ai_agents WHERE source='rules'") === 1, 'built-in employees cannot be deleted');
+
+    // planned roles: refused until activated
+    $qa = $all("SELECT * FROM ai_agents WHERE slug='qa-engineer'")[0];
+    $x = $api(['agent' => 'qa-engineer', 'external_id' => 'qa-1', 'title' => 'Test release', 'status' => 'running']);
+    $hb = $api(['agent' => 'qa-engineer', 'action' => 'heartbeat']);
+    t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'planned' && $hb['code'] === 409 && $one('SELECT last_seen_at FROM ai_agents WHERE id=?', [$qa['id']]) === null
+        && (int)$one('SELECT COUNT(*) FROM ai_agent_tasks WHERE agent_id=?', [$qa['id']]) === 0, 'reports and heartbeats for a planned role are refused (409) and change nothing');
+    $activeBefore = (int)$one("SELECT COUNT(*) FROM ai_agents WHERE status='active'");
+    $app->form('/ai-employees/toggle', ['id' => $qa['id']]);
+    $x = $api(['agent' => 'qa-engineer', 'external_id' => 'qa-1', 'title' => 'Test release', 'status' => 'running']);
+    t_ok($one('SELECT status FROM ai_agents WHERE id=?', [$qa['id']]) === 'active' && (int)$one("SELECT COUNT(*) FROM ai_agents WHERE status='active'") === $activeBefore + 1 && $x['code'] === 200
+        && (int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='ai.agent_activate'") === 1, 'once activated it counts as active and n8n can report its tasks');
+
+    // hooks
+    $ch = (int)$CH[1]['id'];
+    $app->form('/channels/automation', ['id' => $ch, 'mode' => 'ai']);
+    $phone = '923001114601';
+    $customerWrites($CH[1], $phone, 'Bilal', 'What are the fees?', 'wamid.T46.A1');
+    $mid = (int)$one("SELECT id FROM messages WHERE wamid='wamid.T46.A1'");
+    $st = $one("SELECT t.status FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id WHERE a.source='n8n_reply' AND t.external_id=?", ['in:' . $mid]);
+    t_ok(in_array($st, ['queued', 'running'], true), 'a customer message for the AI shows up as a WhatsApp AI task (' . var_export($st, true) . ')');
+    $cv = $convId($ch, $phone);
+    $x = $machine->req('POST', '/api/n8n/reply', ['raw' => json_encode(['reply_id' => 't46-reply-0001', 'conversation_id' => $cv, 'contact_id' => (int)$one('SELECT contact_id FROM conversations WHERE id=?', [$cv]), 'channel_id' => $ch, 'phone' => $phone, 'text' => 'Fees are 5000.']), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    $row = $all("SELECT t.status,t.output FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id WHERE a.source='n8n_reply' AND t.external_id=?", ['in:' . $mid])[0] ?? [];
+    t_ok($x['code'] === 200 && ($row['status'] ?? '') === 'completed' && ($row['output'] ?? '') === 'Fees are 5000.', 'when n8n replies, that task is completed with the reply as its result');
+
+    // activity: real events for that execution, no invented percentage
+    $tk = $all("SELECT t.id,t.progress FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id WHERE a.source='n8n_reply' AND t.external_id=?", ['in:' . $mid])[0];
+    $evs = $all('SELECT kind,status,message FROM ai_agent_events WHERE task_id=? ORDER BY id', [$tk['id']]);
+    $kinds = array_column($evs, 'kind');
+    t_ok($tk['progress'] === null, 'the WhatsApp AI task has no made-up percentage (n8n does not report one)');
+    t_ok(($kinds[0] ?? '') === 'received' && str_contains($evs[0]['message'], 'What are the fees?') && $evs[0]['status'] === 'queued'
+        && array_slice($kinds, -2) === ['response', 'completed'] && str_contains($evs[count($evs) - 2]['message'], 'Fees are 5000.') && str_contains(end($evs)['message'], 'delivered to Bilal on WhatsApp')
+        && end($evs)['status'] === 'completed', 'activity shows received → (started) → generated a response → completed, each with its execution status ' . json_encode($kinds));
+    $st2 = array_values(array_filter($evs, fn($e) => $e['kind'] === 'started'));
+    t_ok(!$st2 || (str_contains($st2[0]['message'], 'HTTP 200') && $st2[0]['status'] === 'running'), 'when n8n accepted the message, "started processing" carries the real HTTP status');
+
+    // escalation by the AI (n8n action) and by a human taking over
+    $e0 = (int)$one('SELECT COALESCE(MAX(id),0) FROM ai_agent_events');
+    $act = fn(array $b) => $machine->req('POST', '/api/n8n/action', ['raw' => json_encode($b), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    $x = $act(['action' => 'escalate', 'params' => ['conversation_id' => $cv, 'reason' => 'Wants a refund']]);
+    $c46 = $all('SELECT ai_paused, ai_paused_reason, follow_up_at FROM conversations WHERE id=?', [$cv])[0];
+    $esc = $all("SELECT e.message,e.status FROM ai_agent_events e JOIN ai_agents a ON a.id=e.agent_id WHERE a.source='n8n_reply' AND e.kind='escalated' AND e.id>? ORDER BY e.id", [$e0]);
+    t_ok($x['code'] === 200 && ($x['json']['escalated'] ?? false) === true && (int)$c46['ai_paused'] === 1 && $c46['ai_paused_reason'] === 'ai_escalated' && $c46['follow_up_at'] !== null
+        && (int)$one("SELECT COUNT(*) FROM internal_notes WHERE conversation_id=? AND note LIKE 'AI assistant escalated%Wants a refund%'", [$cv]) === 1, 'n8n "escalate" hands the chat to a human: AI paused, flagged for follow-up, note for the agent');
+    t_ok(count($esc) === 1 && str_contains($esc[0]['message'], 'The AI escalated the conversation with Bilal') && str_contains($esc[0]['message'], 'Wants a refund') && $esc[0]['status'] === 'escalated', 'the escalation appears in the activity with its reason');
+    $x = $act(['action' => 'escalate', 'params' => ['conversation_id' => $cv]]);
+    t_ok($x['code'] === 200 && ($x['json']['already_with_human'] ?? false) === true && (int)$one("SELECT COUNT(*) FROM ai_agent_events WHERE kind='escalated' AND id>?", [$e0]) === 1, 'escalating again is harmless and not logged twice');
+    t_ok($act(['action' => 'escalate', 'params' => []])['code'] === 422 && $act(['action' => 'escalate', 'params' => ['conversation_id' => 999999]])['code'] === 404, 'escalate validates the conversation');
+    $customerWrites($CH[1], '923001114603', 'Zara', 'Need help with my form', 'wamid.T46.A2');
+    $cv3 = $convId($ch, '923001114603');
+    $app->api('/api/ai/pause', ['conversation_id' => $cv3]);
+    $open = $all("SELECT t.status,t.error FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id WHERE a.source='n8n_reply' AND t.conversation_id=?", [$cv3])[0] ?? [];
+    t_ok(($open['status'] ?? '') === 'cancelled' && $open['error'] === 'Escalated to a human' && (int)$one("SELECT COUNT(*) FROM ai_agent_events WHERE kind='escalated' AND id>? AND message LIKE 'A human agent took over the conversation with Zara%'", [$e0]) === 1,
+        'a human "Take over" closes the AI\'s open task and is logged as an escalation');
+    $customerWrites($CH[1], '923001114604', 'Noor', 'hi', 'wamid.T46.A3');
+    $app->form('/channels/automation', ['id' => $ch, 'mode' => 'off']);
+    $cv4 = $convId($ch, '923001114604'); $before = (int)$one("SELECT COUNT(*) FROM ai_agent_events WHERE kind='escalated'");
+    $pdo->prepare("DELETE FROM ai_agent_tasks WHERE conversation_id=?")->execute([$cv4]);
+    $app->api('/api/ai/pause', ['conversation_id' => $cv4]);
+    t_ok((int)$one("SELECT COUNT(*) FROM ai_agent_events WHERE kind='escalated'") === $before, 'taking over a chat the AI never handled is not called an escalation');
+    $app->form('/channels/automation', ['id' => $ch, 'mode' => 'ai']);
+
+    // errors and reported progress from other agents
+    $api(['agent' => 'test-designer', 'external_id' => 'd-1', 'status' => 'failed', 'error' => 'Image API timeout']);
+    $er = $all("SELECT e.message,e.status FROM ai_agent_events e WHERE e.kind='error' AND e.task_id=?", [$d['id']]);
+    t_ok(count($er) === 1 && str_contains($er[0]['message'], 'Image API timeout') && $er[0]['status'] === 'failed', 'a failed task is logged as an error event with the error text');
+    $api(['agent' => 'test-designer', 'external_id' => 'd-2', 'title' => 'No percentage', 'status' => 'running']);
+    $g = $api(['agent' => 'test-designer', 'action' => 'get', 'external_id' => 'd-2']);
+    t_ok(array_key_exists('progress', $g['json']['task'] ?? []) && $g['json']['task']['progress'] === null, 'a task reported without progress stays "no percentage" (null), not 0 %');
+    $api(['agent' => 'test-designer', 'action' => 'log', 'external_id' => 'd-2', 'event' => 'escalated', 'message' => 'Needs brand approval from a person']);
+    t_ok((int)$one("SELECT COUNT(*) FROM ai_agent_events WHERE kind='escalated' AND status='escalated' AND message='Needs brand approval from a person'") === 1, 'n8n agents can log their own escalation through action "log"');
+    $pg = $app->get('/ai-employees')['body'];
+    t_ok(str_contains($pg, 'class="card ep-card ai-activity"') && str_contains($pg, 'data-filter="escalated"') && str_contains($pg, 'data-kind="escalated"') && str_contains($pg, 'data-kind="error"')
+        && str_contains($pg, 'Running — no progress percentage reported') && preg_match('#<time datetime="[^"]+" title="[^"]*">\d\d:\d\d:\d\d#', $pg) === 1, 'the dashboard activity panel lists the events with filters, timestamps and the real execution state');
+    $j = $app->json('/ai-employees/task?id=' . (int)$one("SELECT id FROM ai_agent_tasks WHERE external_id='d-2'"));
+    t_ok(array_key_exists('progress', $j['task'] ?? []) && $j['task']['progress'] === null && ($j['task']['state_text'] ?? '') === 'Running — no progress percentage reported' && ($j['task']['events'][0]['label'] ?? '') === 'Started processing', 'the task drawer gets the execution state and labelled timeline');
+    $keys = ['automation_enabled', 'auto_welcome_enabled', 'auto_away_enabled', 'auto_assign_enabled', 'hours_days', 'hours_start', 'hours_end'];
+    $keep = []; foreach ($keys as $k) $keep[$k] = $one('SELECT svalue FROM settings WHERE skey=?', [$k]);
+    $setS = fn($k, $v) => $pdo->prepare('REPLACE INTO settings (skey,svalue) VALUES (?,?)')->execute([$k, $v]);
+    foreach (['automation_enabled' => '1', 'auto_welcome_enabled' => '1', 'auto_away_enabled' => '0', 'auto_assign_enabled' => '0', 'hours_days' => '1,2,3,4,5,6,7', 'hours_start' => '00:00', 'hours_end' => '23:59'] as $k => $v) $setS($k, $v);
+    $app->form('/channels/automation', ['id' => $ch, 'mode' => 'rules']);
+    try {
+        $customerWrites($CH[1], '923001114602', 'Sana', 'Hello', 'wamid.T46.R1');
+        $rcv = $convId($ch, '923001114602');
+        $rt = $all("SELECT t.status,t.output FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id WHERE a.source='rules' AND t.conversation_id=?", [$rcv]);
+        t_ok(count($rt) === 1 && $rt[0]['status'] === 'completed' && $rt[0]['output'] !== '', 'a built-in welcome auto-reply is recorded as a completed Rules Assistant task');
+    } finally {
+        foreach ($keep as $k => $v) if ($v !== false && $v !== null) $setS($k, $v);
+        $app->form('/channels/automation', ['id' => $ch, 'mode' => 'ai']);
+    }
+});
+// ---------------------------------------------------------------------------------------------------- TEST 47
+$test(47, 'Social Media AI department is planned only: departments, locked agents, empty calendar/account tables, read-only page, no connecting / publishing / DMs', 'auto', function () use ($app, $appBase, $tmp, $one, $all, $pdo, $n8nSecret, $run, $php) {
+    $depts = $all('SELECT slug,name,requires FROM ai_departments ORDER BY sort');
+    t_ok(array_column($depts, 'slug') === ['customer-support', 'sales', 'marketing', 'social-media', 'engineering'] && $depts[3]['requires'] === 'social_media', 'the AI departments are installed; Social Media requires the social media integration');
+    t_ok((int)$one('SELECT COUNT(*) FROM social_accounts') === 0 && (int)$one('SELECT COUNT(*) FROM social_posts') === 0
+        && !$one("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='social_accounts' AND COLUMN_NAME LIKE '%token%'"), 'the future account and calendar tables exist, are empty, and have no token column');
+    $sm = $all("SELECT slug,status FROM ai_agents WHERE department='Social Media' ORDER BY sort");
+    t_ok(array_column($sm, 'slug') === ['social-media-manager', 'ai-content-creator', 'content-repurposing-ai', 'dm-automation-agent'] && !array_filter($sm, fn($a) => $a['status'] !== 'planned'), 'its four AI employees are in the department and planned');
+
+    // cannot be activated while the integration is not built
+    $mgr = $all("SELECT * FROM ai_agents WHERE slug='social-media-manager'")[0];
+    $app->form('/ai-employees/toggle', ['id' => $mgr['id']]);
+    $app->form('/ai-employees/save', ['id' => $mgr['id'], 'name' => $mgr['name'], 'role' => $mgr['role'], 'department' => 'Social Media', 'status' => 'active']);
+    $app->form('/ai-employees/save', ['name' => 'Insta Bot', 'role' => 'Posts on Instagram', 'department' => 'Social Media', 'status' => 'active']);
+    t_ok($one('SELECT status FROM ai_agents WHERE id=?', [$mgr['id']]) === 'planned' && (int)$one("SELECT COUNT(*) FROM ai_agents WHERE name='Insta Bot'") === 0
+        && (int)$one("SELECT COUNT(*) FROM audit_logs WHERE action='ai.agent_activate' AND entity_id=?", [$mgr['id']]) === 0, 'a Social Media agent cannot be activated or hired as active (toggle, edit and new are refused)');
+    $app->form('/ai-employees/save', ['id' => $mgr['id'], 'name' => $mgr['name'], 'role' => $mgr['role'], 'department' => 'Social Media', 'model' => 'Claude', 'status' => 'planned']);
+    t_ok($one('SELECT model FROM ai_agents WHERE id=?', [$mgr['id']]) === 'Claude', 'planned agents can still be edited (e.g. choose their future model)');
+    $machine = new Client($appBase, 'n8n-machine47', $tmp);
+    $x = $machine->req('POST', '/api/n8n/agent-task', ['raw' => json_encode(['agent' => 'dm-automation-agent', 'external_id' => 'dm-1', 'title' => 'Reply to DM', 'status' => 'running']), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    t_ok($x['code'] === 409 && ($x['json']['reason'] ?? '') === 'planned', 'n8n reports for its agents are refused (409 planned)');
+
+    // code-level guard: connect / publish / schedule / DM always refuse
+    [$out] = $run([$php, '-r', 'require "app/bootstrap.php"; $r = []; foreach (["connectAccount" => ["instagram", []], "publish" => [1], "schedule" => [1, "2030-01-01 10:00"], "sendDm" => ["instagram", "x", "hi"]] as $m => $a) { try { \App\Services\SocialMediaService::$m(...$a); $r[] = "$m:ran"; } catch (\App\Services\SocialMediaDisabled $e) { $r[] = "$m:refused"; } } echo json_encode(["enabled" => \App\Services\SocialMediaService::enabled(), "r" => $r]);']);
+    $g = json_decode(trim($out), true);
+    t_ok(($g['enabled'] ?? true) === false && ($g['r'] ?? []) === ['connectAccount:refused', 'publish:refused', 'schedule:refused', 'sendDm:refused'], 'connecting, publishing, scheduling and DMs are refused in code ' . ($g ? '' : $out));
+
+    // pages
+    $dash = $app->get('/ai-employees')['body'];
+    t_ok(str_contains($dash, 'ai-dept-card state-locked') && str_contains($dash, '/ai-employees/department?slug=social-media') && str_contains($dash, 'ai-dept-card state-active'), 'the dashboard lists the departments; Social Media is shown as planned');
+    $pg = $app->get('/ai-employees/department?slug=social-media');
+    $b = $pg['body'];
+    t_ok($pg['code'] === 200 && str_contains($b, 'Planned department') && str_contains($b, 'No social media account is connected') && substr_count($b, 'Not connected') >= 7, 'the department page says it is planned; platforms and agents show “Not connected”');
+    t_ok(str_contains($b, 'Instagram') && str_contains($b, 'LinkedIn') && str_contains($b, 'TikTok') && substr_count($b, 'Connect — not available yet') === 3 && substr_count($b, 'disabled aria-disabled="true"') >= 3, 'Instagram, LinkedIn and TikTok are listed with a disabled connect button');
+    $missing = [];
+    foreach (['Social media automation', 'Instagram automation', 'LinkedIn automation', 'TikTok automation', 'Content repurposing AI', 'AI social media manager', 'AI content creator', 'DM automation', 'Monthly content calendars', 'Content approval and scheduling'] as $cap) $missing[] = str_contains($b, $cap) ? null : $cap;
+    t_ok(!array_filter($missing), 'all ten planned capabilities are on the roadmap ' . json_encode(array_values(array_filter($missing))));
+    t_ok(str_contains($b, 'Content workflow') && str_contains($b, 'Approve') && str_contains($b, 'Content calendar') && str_contains($b, 'class="ai-cal"') && !preg_match('#<form[^>]+action="[^"]*(social|publish|connect)#i', $b) && str_contains($b, 'Needs integration'), 'workflow, empty calendar and “Needs integration” are shown; the page has no connect / publish form');
+    t_ok($app->get('/ai-employees/department?slug=customer-support')['code'] === 200 && $app->get('/ai-employees/department?slug=nope')['code'] === 404, 'other departments open too; an unknown one is 404');
+});
+// ---------------------------------------------------------------------------------------------------- TEST 48
+$test(48, 'AI Employees data & secrets: execution references, encrypted approval callbacks, redaction of API keys / secrets in tasks, activity, pages and logs', 'auto', function () use ($app, $appBase, $tmp, $one, $all, $pdo, $n8nSecret, $n8nBase, $n8nLog, $env) {
+    $machine = new Client($appBase, 'n8n-machine48', $tmp);
+    $api = fn(array $b) => $machine->req('POST', '/api/n8n/agent-task', ['raw' => json_encode($b), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    t_ok((int)$one("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_agent_task_refs'") === 1 && (int)$one("SELECT COUNT(*) FROM ai_agents WHERE callback_url IS NOT NULL") === 0, 'execution references table exists; no callback URL is stored in plain text');
+
+    // approval callback: encrypted, never rendered, still works
+    $cbSecret = 'cb-secret-' . bin2hex(random_bytes(6)); $cb = $n8nBase . '/ai-callback?token=' . $cbSecret;
+    $app->form('/ai-employees/save', ['name' => 'Callback Bot', 'role' => 'Publishes after approval', 'platform' => 'n8n', 'workflow_url' => 'https://n8n.example.com/workflow/wfBase', 'callback_url' => $cb]);
+    $ag = $all("SELECT * FROM ai_agents WHERE name='Callback Bot'")[0] ?? [];
+    t_ok(!empty($ag['callback_enc']) && $ag['callback_url'] === null && !str_contains((string)$ag['callback_enc'], $cbSecret) && !str_contains((string)$ag['callback_enc'], '127.0.0.1'), 'the callback URL is stored encrypted (AES-GCM), not in plain text');
+    $page = $app->get('/ai-employees/view?id=' . $ag['id'])['body'];
+    t_ok(!str_contains($page, $cbSecret) && !str_contains($page, '/ai-callback?token') && str_contains($page, 'has_callback&quot;:true') && str_contains($page, 'Saved (encrypted)'), 'the agent page never contains the callback URL — only that one is saved');
+    $enc0 = $ag['callback_enc'];
+    $app->form('/ai-employees/save', ['id' => $ag['id'], 'name' => 'Callback Bot', 'role' => 'Publishes after approval', 'platform' => 'n8n', 'workflow_url' => $ag['workflow_url'], 'callback_url' => '']);
+    t_ok($one('SELECT callback_enc FROM ai_agents WHERE id=?', [$ag['id']]) === $enc0, 'editing without typing a callback keeps the saved one');
+    $api(['agent' => $ag['slug'], 'external_id' => 'pub-1', 'title' => 'Publish post', 'status' => 'needs_approval', 'output' => 'Ready']);
+    $tid = (int)$one("SELECT id FROM ai_agent_tasks WHERE agent_id=? AND external_id='pub-1'", [$ag['id']]);
+    $r = $app->api('/ai-employees/decide', ['id' => $tid, 'decision' => 'approve']);
+    $hit = array_values(array_filter($n8nLog(), fn($l) => ($l['type'] ?? '') === 'ai_task.decision' && ($l['body']['task_id'] ?? 0) === $tid));
+    t_ok($r['code'] === 200 && ($r['json']['status'] ?? '') === 'running' && ($r['json']['callback'] ?? '') === 'sent' && count($hit) === 1 && $hit[0]['valid'] === true && ($hit[0]['body']['decision'] ?? '') === 'approved'
+        && !str_contains($r['body'], $cbSecret), 'on approval the decrypted callback is called server-side (signed); the response does not reveal it');
+    $app->form('/ai-employees/save', ['id' => $ag['id'], 'name' => 'Callback Bot', 'role' => 'Publishes after approval', 'platform' => 'n8n', 'workflow_url' => $ag['workflow_url'], 'callback_url' => '', 'callback_clear' => '1']);
+    t_ok($one('SELECT callback_enc FROM ai_agents WHERE id=?', [$ag['id']]) === null, 'the saved callback can be removed');
+
+    // execution references
+    $x = $api(['agent' => $ag['slug'], 'external_id' => 'exec-77', 'execution_id' => '77', 'workflow_id' => 'wfAbc', 'title' => 'Traceable', 'status' => 'running']);
+    $t77 = (int)($x['json']['task_id'] ?? 0);
+    $refs = $all('SELECT system, ref FROM ai_agent_task_refs WHERE task_id=? ORDER BY system', [$t77]);
+    t_ok(array_column($refs, 'ref', 'system') == ['external' => 'exec-77', 'n8n_execution' => '77', 'n8n_workflow' => 'wfAbc'], 'external_id, n8n execution id and workflow id are stored as references ' . json_encode($refs));
+    $api(['agent' => $ag['slug'], 'external_id' => 'exec-77', 'execution_id' => '77', 'status' => 'completed']);
+    t_ok((int)$one('SELECT COUNT(*) FROM ai_agent_task_refs WHERE task_id=?', [$t77]) === 3, 'reporting the same reference again does not duplicate it');
+    t_ok($api(['agent' => $ag['slug'], 'external_id' => 'exec-78', 'execution_id' => 'bad id!', 'title' => 'x'])['code'] === 422, 'an invalid execution_id is refused');
+    $j = $app->json('/ai-employees/task?id=' . $t77);
+    $ex = array_values(array_filter($j['task']['refs'] ?? [], fn($r) => $r['system'] === 'n8n_execution'))[0] ?? [];
+    t_ok(($ex['url'] ?? '') === 'https://n8n.example.com/workflow/wfAbc/executions/77', 'the task drawer links the n8n execution in the n8n editor');
+    $in = $all("SELECT r.system FROM ai_agent_task_refs r JOIN ai_agent_tasks t ON t.id=r.task_id JOIN ai_agents a ON a.id=t.agent_id WHERE a.source='n8n_reply' AND t.status='completed' AND t.external_id LIKE 'in:%'");
+    t_ok(!array_diff(['n8n_event', 'inbox_message', 'whatsapp_message', 'n8n_reply'], array_column($in, 'system')), 'a WhatsApp AI reply is traceable: n8n event id, inbox message, WhatsApp wamid and n8n reply id');
+    t_ok((int)$one("SELECT COUNT(*) FROM ai_agent_task_refs r JOIN ai_agent_tasks t ON t.id=r.task_id JOIN ai_agents a ON a.id=t.agent_id WHERE a.source='rules' AND r.system='whatsapp_message'") > 0, 'built-in automatic replies record their WhatsApp message id');
+
+    // redaction
+    $claude = 'sk-ant-api03-' . str_repeat('Ab9', 12);
+    $api(['agent' => $ag['slug'], 'external_id' => 'leak-1', 'title' => 'Leaky', 'status' => 'failed', 'input' => 'Authorization: Bearer abc.def.ghi1234',
+        'output' => "Used key $claude and api_key=plainkey123 and secret " . $n8nSecret, 'error' => 'n8n credential x-api-key: zz99zz']);
+    $api(['agent' => $ag['slug'], 'action' => 'log', 'external_id' => 'leak-1', 'message' => 'Debug: token=' . $n8nSecret . ' key ' . $claude]);
+    $row = $all("SELECT title,input_summary,output,error FROM ai_agent_tasks WHERE external_id='leak-1'")[0];
+    $evs = implode("\n", array_column($all("SELECT message FROM ai_agent_events e JOIN ai_agent_tasks t ON t.id=e.task_id WHERE t.external_id='leak-1'"), 'message'));
+    $blob = implode("\n", $row) . "\n" . $evs;
+    t_ok(!str_contains($blob, $claude) && !str_contains($blob, $n8nSecret) && !str_contains($blob, 'plainkey123') && !str_contains($blob, 'abc.def.ghi1234') && !str_contains($blob, 'zz99zz') && substr_count($blob, '[redacted]') >= 5,
+        'Claude keys, the n8n secret, api keys and Bearer tokens are redacted before tasks and activity are stored');
+    $pages = $app->get('/ai-employees')['body'] . $app->get('/ai-employees/view?id=' . $ag['id'])['body'] . json_encode($app->json('/ai-employees/task?id=' . (int)$one("SELECT id FROM ai_agent_tasks WHERE external_id='leak-1'")))
+        . $app->get('/ai-employees/department?slug=social-media')['body'] . $app->get('/ai-employees/view?id=' . (int)$one("SELECT id FROM ai_agents WHERE slug='whatsapp-ai'"))['body'];
+    $secrets = array_filter([$n8nSecret, $claude, $cbSecret, (string)($env['APP_KEY'] ?? ''), (string)($env['META_APP_SECRET'] ?? ''), (string)($env['WEBHOOK_VERIFY_TOKEN'] ?? ''), (string)($env['DB_PASS'] ?? '')], fn($v) => strlen($v) >= 6);
+    t_ok(!array_filter($secrets, fn($v) => str_contains($pages, $v)), 'no secret appears in the AI Employees pages, agent pages, department page or task JSON');
+    $logs = implode("\n", array_column($all("SELECT endpoint, response_summary FROM api_logs WHERE endpoint LIKE '%agent-task%' OR endpoint LIKE '%ai-task-decision%'"), 'response_summary'));
+    t_ok(!array_filter($secrets, fn($v) => str_contains($logs, $v)), 'API logs of the agent endpoints contain no secret');
+    $bad = $machine->req('POST', '/api/n8n/agent-task', ['raw' => '{}', 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: nope']]);
+    t_ok($bad['code'] === 401 && !str_contains($bad['body'], $n8nSecret), 'a rejected call gets 401 without any configuration in the answer');
+});
+// ---------------------------------------------------------------------------------------------------- TEST 49
+$test(49, 'Existing n8n workflows are protected: read-only by default, active / Master / A / B never saved, no main-webhook callbacks, dashboard sends nothing, contract unchanged', 'auto', function () use ($app, $appBase, $tmp, $one, $all, $pdo, $n8nSecret, $n8nBase, $n8nLog, $n8nControl, $env, $run, $php, $logCount, &$CH) {
+    // 1) defaults: a server without the two opt-ins is read-only
+    $def = array_diff_key($env, array_flip(['N8N_WORKFLOW_WRITES', 'AI_N8N_CALLBACKS']));
+    $code = 'require "app/bootstrap.php"; use App\Services\N8nApiService as A; $r = ["writes" => A::writesEnabled(), "callbacks" => App\Services\AiAgentService::callbacksEnabled()];'
+        . ' try { A::replacePhoneNumberId("wfMaster", "999000000000001", "100000000000009"); $r["replace"] = "ran"; } catch (Throwable $e) { $r["replace"] = $e->getMessage(); }'
+        . ' try { A::pushToken("CRED1", "tok"); $r["push"] = "ran"; } catch (Throwable $e) { $r["push"] = $e->getMessage(); }'
+        . ' foreach (["Master AI Automation" => true, "Awan Solutions - WhatsApp Automation" => false, "Unified Inbox CSR Integration" => false, "Master draft" => false, "Live automation" => true] as $n => $act) $r["p"][$n] = A::protection(["id" => "x", "name" => $n, "active" => $act]) !== null;'
+        . ' echo json_encode($r);';
+    $n8nControl('api-reset'); $apiBefore = count($n8nControl('api'));
+    [$out] = $run([$php, '-r', $code], $def);
+    $g = json_decode(trim(substr($out, strpos($out, '{') ?: 0)), true) ?? [];
+    t_ok(($g['writes'] ?? true) === false && ($g['callbacks'] ?? true) === false, 'by default workflow writes and approval callbacks are both OFF ' . ($g ? '' : $out));
+    t_ok(str_starts_with((string)($g['replace'] ?? ''), 'Read-only') && str_starts_with((string)($g['push'] ?? ''), 'Read-only') && count($n8nControl('api')) === $apiBefore, 'in read-only mode no workflow is saved and no credential changed — nothing at all is sent to the n8n API');
+    t_ok(($g['p'] ?? []) === ['Master AI Automation' => true, 'Awan Solutions - WhatsApp Automation' => true, 'Unified Inbox CSR Integration' => true, 'Master draft' => false, 'Live automation' => true],
+        'the Master workflow, Workflow A, Workflow B and every active workflow are protected; only other inactive workflows could ever be updated ' . json_encode($g['p'] ?? null));
+    $code2 = 'require "app/bootstrap.php"; echo json_encode(App\Services\N8nApiService::protection(["id" => "wfX", "name" => "Something", "active" => false]) !== null);';
+    [$o2] = $run([$php, '-r', $code2], array_merge($env, ['N8N_PROTECTED_WORKFLOWS' => 'wfX, Other']));
+    t_ok(trim($o2) === 'true', 'more workflows can be protected by id or name (N8N_PROTECTED_WORKFLOWS)');
+
+    // 2) even with writes on, an active workflow is refused and nothing reaches n8n
+    $before = count($n8nControl('api'));
+    $app->form('/channels/n8n-sync', ['channel_id' => $CH[1]['id'], 'from' => '999000000000001', 'workflow_ids' => ['wfLive'], 'push_token' => '1']);
+    t_ok(!array_filter(array_slice($n8nControl('api'), $before), fn($l) => in_array($l['op'], ['PUT', 'PATCH'], true)), 'an active workflow is never saved and its credential never updated, even when writes are switched on');
+
+    // 3) approval callbacks can never target the inbox's main Inbox → n8n webhook
+    $n0 = (int)$one('SELECT COUNT(*) FROM ai_agents');
+    $app->form('/ai-employees/save', ['name' => 'Hijack Bot', 'role' => 'x', 'platform' => 'n8n', 'callback_url' => $env['N8N_WEBHOOK_URL'] . '?a=1']);
+    t_ok((int)$one('SELECT COUNT(*) FROM ai_agents') === $n0, 'an approval callback pointing at the main n8n webhook (the Master workflow’s receiver) is refused');
+
+    // 4) using the whole dashboard sends nothing: no WhatsApp message, no n8n event, no n8n API call
+    $wa = $logCount(); $hook = count($n8nLog()); $api = count($n8nControl('api')); $out0 = (int)$one('SELECT COUNT(*) FROM n8n_outbox'); $msgs = (int)$one('SELECT COUNT(*) FROM messages');
+    $agent = $all("SELECT * FROM ai_agents WHERE slug='test-planner'")[0];
+    foreach (['/ai-employees', '/ai-employees/view?id=' . $agent['id'], '/ai-employees/department?slug=social-media', '/ai-employees/department?slug=customer-support'] as $u) $app->get($u);
+    $app->req('GET', '/ai-employees', ['headers' => ['X-Partial: ai-live']]);
+    $machine = new Client($appBase, 'n8n-machine49', $tmp);
+    $machine->req('POST', '/api/n8n/agent-task', ['raw' => json_encode(['agent' => 'test-planner', 'external_id' => 'ro-1', 'title' => 'Read-only check', 'status' => 'needs_approval']), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    $tid = (int)$one("SELECT id FROM ai_agent_tasks WHERE external_id='ro-1'");
+    $app->json('/ai-employees/task?id=' . $tid);
+    $app->api('/ai-employees/decide', ['id' => $tid, 'decision' => 'approve']);
+    $app->form('/ai-employees/toggle', ['id' => $agent['id']]); $app->form('/ai-employees/toggle', ['id' => $agent['id']]);
+    $app->form('/ai-employees/save', ['id' => $agent['id'], 'name' => $agent['name'], 'role' => $agent['role'], 'platform' => 'n8n', 'model' => 'Claude']);
+    t_ok($logCount() === $wa && count($n8nLog()) === $hook && count($n8nControl('api')) === $api && (int)$one('SELECT COUNT(*) FROM n8n_outbox') === $out0 && (int)$one('SELECT COUNT(*) FROM messages') === $msgs,
+        'viewing, approving, pausing and editing on the dashboard sends no WhatsApp message, no n8n event and no n8n API call');
+
+    // 5) the Inbox → n8n event contract is unchanged (contract v1 fields only)
+    $ev = array_values(array_filter($n8nLog(), fn($l) => ($l['type'] ?? '') === 'message.received'));
+    $last = end($ev) ?: []; $keys = array_keys($last['body'] ?? []);
+    $v1 = ['contract_version', 'event_id', 'event_type', 'occurred_at', 'conversation_id', 'contact_id', 'channel_id', 'phone', 'memory_key', 'contact_name', 'message'];
+    t_ok($ev && !array_diff($v1, $keys) && !array_diff($keys, array_merge($v1, ['lead'])) && ($last['body']['contract_version'] ?? '') !== '' && array_keys($last['body']['message'] ?? []) === ['id', 'wamid', 'type', 'text', 'timestamp'],
+        'message.received still carries exactly the contract v1 fields ' . json_encode($keys));
+    // 6) one Meta webhook receiver only
+    $hooks = array_map('basename', glob(__DIR__ . '/../public/webhooks/*.php'));
+    t_ok($hooks === ['whatsapp.php'] && !preg_match('~[\'"]/(webhooks?/whatsapp|meta/webhook)~i', (string)file_get_contents(__DIR__ . '/../routes/web.php')), 'there is still exactly one Meta webhook receiver (public/webhooks/whatsapp.php), no duplicate route');
+});
+// ---------------------------------------------------------------------------------------------------- TEST 50
+$test(50, 'AI Employees UX: task search + filters, agent search + status filters, agent history search, progress bars only with real data, useful empty states', 'auto', function () use ($app, $appBase, $tmp, $one, $all, $n8nSecret) {
+    $machine = new Client($appBase, 'n8n-machine50', $tmp);
+    $api = fn(array $b) => $machine->req('POST', '/api/n8n/agent-task', ['raw' => json_encode($b), 'headers' => ['Content-Type: application/json', 'X-Awan-Signature: ' . $n8nSecret]]);
+    $api(['agent' => 'test-designer', 'external_id' => 'ux-1', 'title' => 'Banner for open day UXQ', 'status' => 'running']);
+    $api(['agent' => 'test-designer', 'external_id' => 'ux-2', 'title' => 'Poster with real progress UXQ', 'status' => 'running', 'progress' => 60]);
+    $des = (int)$one("SELECT id FROM ai_agents WHERE slug='test-designer'");
+
+    // tasks page: search + filters
+    $p = $app->get('/ai-employees/tasks');
+    t_ok($p['code'] === 200 && str_contains($p['body'], 'name="q"') && str_contains($p['body'], 'name="status"') && str_contains($p['body'], 'name="agent"') && str_contains($p['body'], 'name="department"') && str_contains($p['body'], 'name="from"'), 'the Tasks page has search, status, AI employee, department and date filters');
+    $b = $app->get('/ai-employees/tasks?q=UXQ')['body'];
+    t_ok(str_contains($b, 'Banner for open day UXQ') && str_contains($b, 'Poster with real progress UXQ') && substr_count($b, 'data-task="') === 2, 'search finds tasks by title');
+    $b = $app->get('/ai-employees/tasks?q=UXQ&status=open&agent=' . $des)['body'];
+    t_ok(substr_count($b, 'data-task="') === 2, 'status “open” and the AI employee filter combine with the search');
+    $b = $app->get('/ai-employees/tasks?q=UXQ&department=Customer+Support')['body'];
+    t_ok(substr_count($b, 'data-task="') === 0 && str_contains($b, 'No tasks match these filters') && str_contains($b, 'Clear filters'), 'no match shows a clear “no tasks match” state with a way back');
+    $b = $app->get('/ai-employees/tasks?q=' . rawurlencode('100%_') . '&from=2000-01-01&to=bad')['body'];
+    t_ok(str_contains($b, 'No tasks match') && !str_contains($b, 'Fatal'), 'wildcards in the search are literal and bad dates are ignored');
+
+    // progress bars only with real progress data
+    $row = fn(string $t) => (preg_match('~<tr data-task="\d+"[^>]*aria-label="Open task ' . preg_quote($t, '~') . '">(.*?)</tr>~s', $app->get('/ai-employees/tasks?q=UXQ')['body'], $m) ? $m[1] : '');
+    $noPct = $row('Banner for open day UXQ'); $pct = $row('Poster with real progress UXQ');
+    t_ok($noPct && !str_contains($noPct, 'ai-bar') && str_contains($noPct, 'no progress percentage reported') && str_contains($pct, 'ai-bar') && str_contains($pct, '60%'), 'a bar is drawn only for the task that reported 60 %; the other shows its execution state as text');
+    $dash = $app->get('/ai-employees')['body'];
+    t_ok(!str_contains($dash, 'is-indet') && str_contains($dash, 'ai-exec-state'), 'the dashboard has no indeterminate / invented progress bars');
+
+    // agent search + filters on the dashboard
+    t_ok(str_contains($dash, 'id="aiAgentQ"') && str_contains($dash, 'id="aiAgentDept"') && str_contains($dash, 'data-agent-state="planned"') && str_contains($dash, 'data-agent-card data-state="') && str_contains($dash, 'No AI employee matches'), 'the dashboard can search AI employees and filter them by status and department');
+    t_ok(preg_match('~data-agent-card data-state="planned" data-dept="Social Media"~', $dash) === 1 && str_contains($dash, '/ai-employees/tasks"'), 'each card carries its state and department; the dashboard links to the full task search');
+
+    // agent page: task history with search
+    $v = $app->get('/ai-employees/view?id=' . $des . '&q=UXQ')['body'];
+    $hist = preg_match('~<table class="table align-middle ai-hist.*?</table>~s', $v, $hm) ? $hm[0] : '';
+    t_ok(str_contains($v, 'Search this employee') && str_contains($hist, 'Banner for open day UXQ') && str_contains($hist, 'Poster with real progress UXQ') && substr_count($hist, 'data-task="') === 2, 'the agent page searches its own task history');
+    $v = $app->get('/ai-employees/view?id=' . $des . '&q=nothing-like-this')['body'];
+    t_ok(str_contains($v, 'No tasks match') && str_contains($v, 'Show all tasks'), 'an empty history search explains itself');
+    $pl = (int)$one("SELECT id FROM ai_agents WHERE slug='security-reviewer'");
+    $v = $app->get('/ai-employees/view?id=' . $pl)['body'];
+    t_ok(str_contains($v, 'Planned role — no tasks yet') && str_contains($v, 'No finished tasks in the last 7 days') && !str_contains($v, 'id="aiChart"'), 'a planned employee shows helpful empty states instead of an empty table and a flat chart');
 });
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];

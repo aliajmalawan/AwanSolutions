@@ -1,6 +1,6 @@
 <?php
 use App\Controllers\{AuthController, DashboardController, ChatController, N8nController, ContactController, ChannelController, AgentController, TemplateController,
-    ReportController, AutomationController, LogController, SystemController, ApiController, IntegrationController};
+    ReportController, AutomationController, LogController, SystemController, ApiController, IntegrationController, AiAgentController};
 use App\Middleware\{AuthMiddleware, PermissionMiddleware};
 
 $auth = [AuthMiddleware::class];
@@ -65,6 +65,17 @@ return [
 
     // integrations (EduPortal): credentials are write-only; every action needs the credentials permission
     ['GET',  '/integrations',                      [IntegrationController::class, 'index'],               $perm('credentials.manage')],
+    // AI Employees (dashboard of the AI team)
+    ['GET',  '/ai-employees',          [AiAgentController::class, 'index'],   $perm('reports.view|automation.manage')],
+    ['GET',  '/ai-employees/view',     [AiAgentController::class, 'show'],    $perm('reports.view|automation.manage')],
+    ['GET',  '/ai-employees/task',     [AiAgentController::class, 'task'],    $perm('reports.view|automation.manage')],
+    ['GET',  '/ai-employees/department', [AiAgentController::class, 'department'], $perm('reports.view|automation.manage')],
+    ['GET',  '/ai-employees/tasks',    [AiAgentController::class, 'tasks'],   $perm('reports.view|automation.manage')],
+    ['POST', '/ai-employees/install',  [AiAgentController::class, 'install'], $perm('automation.manage|system.manage')],
+    ['POST', '/ai-employees/save',     [AiAgentController::class, 'save'],    $perm('automation.manage')],
+    ['POST', '/ai-employees/toggle',   [AiAgentController::class, 'toggle'],  $perm('automation.manage')],
+    ['POST', '/ai-employees/delete',   [AiAgentController::class, 'delete'],  $perm('automation.manage')],
+    ['POST', '/ai-employees/decide',   [AiAgentController::class, 'decide'],  $perm('automation.manage')],
     ['GET',  '/integrations/n8n',                  [IntegrationController::class, 'n8n'],                 $perm('credentials.manage')],
     ['GET',  '/integrations/whatsapp',             [IntegrationController::class, 'whatsapp'],            $perm('channels.view')],
     ['POST', '/integrations/whatsapp/app-id',      [IntegrationController::class, 'saveMetaAppId'],       $perm('credentials.manage')],
@@ -114,7 +125,8 @@ return [
     ['POST', '/api/ai/pause',  [ChatController::class, 'pauseAi'],  $perm('conversations.reply')],
     ['POST', '/api/ai/resume', [ChatController::class, 'resumeAi'], $perm('conversations.reply')],
     ['POST', '/api/n8n/reply', [N8nController::class, 'reply']],   // machine endpoint: Header Auth, no session/CSRF (see index.php)
-    ['POST', '/api/n8n/action', [N8nController::class, 'action']], // machine endpoint: Header Auth, owner/admin actions from n8n (templates, …)
+    ['POST', '/api/n8n/action', [N8nController::class, 'action']],
+    ['POST', '/api/n8n/agent-task', [N8nController::class, 'agentTask']], // machine endpoint: Header Auth, AI employees report tasks / progress / approvals // machine endpoint: Header Auth, owner/admin actions from n8n (templates, …)
     ['GET',  '/api/templates',     [ChatController::class, 'templates'],     $perm('conversations.reply')],
     ['GET',  '/api/agents',        [ChatController::class, 'agents'],        $perm('conversations.assign')],
     ['POST', '/api/send',          [ChatController::class, 'send'],          $perm('conversations.reply')],

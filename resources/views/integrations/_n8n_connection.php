@@ -81,6 +81,12 @@ $back = $back ?? '/channels';
           el('td', {}, match.length ? match : '—')));
       });
       t.append(tb); body.append(el('div', { class: 'table-responsive' }, t));
+      if (d.read_only || !wfs.some(w => !w.blocked)) {
+        body.append(el('div', { class: 'alert alert-info small mb-0' }, el('i', { class: 'fa-solid fa-lock me-1' }),
+          d.read_only ? 'Read-only: this server never changes n8n workflows or credentials. Active and protected workflows (Master, Workflow A, Workflow B) are never touched.'
+                      : 'Nothing can be updated here: every workflow is active or protected (Master, Workflow A, Workflow B), and those are never touched.'));
+        return;
+      }
 
       const form = el('form', { method: 'post', action: syncUrl, class: 'row g-2 align-items-end border-top pt-3' });
       form.append(el('input', { type: 'hidden', name: '_csrf', value: csrf }));

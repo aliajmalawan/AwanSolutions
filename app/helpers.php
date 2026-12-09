@@ -315,11 +315,14 @@ function db_transaction(callable $fn) {
 // ============================ security helpers ============================================================
 /** Remove anything that looks like a credential from text that is about to be logged or shown. */
 function redact_secrets(string $s): string {
-    foreach (['APP_KEY', 'META_APP_SECRET', 'WEBHOOK_VERIFY_TOKEN', 'DB_PASS', 'N8N_WEBHOOK_SECRET'] as $k) {
+    foreach (['APP_KEY', 'META_APP_SECRET', 'WEBHOOK_VERIFY_TOKEN', 'DB_PASS', 'N8N_WEBHOOK_SECRET', 'N8N_API_KEY', 'ANTHROPIC_API_KEY', 'CLAUDE_API_KEY', 'OPENAI_API_KEY'] as $k) {
         $v = (string)env($k, '');
         if (strlen($v) >= 6) $s = str_replace($v, '[redacted]', $s);
     }
-    $s = preg_replace('/(access_token|client_secret|app_secret|verify_token|password|authorization)(["\']?\s*[=:]\s*["\']?)(Bearer\s+)?[^\s"\'&,}]+/i', '$1$2[redacted]', $s) ?? $s;
+    $s = preg_replace('/(access_token|refresh_token|client_secret|app_secret|verify_token|password|authorization|api[_-]?key|x-api-key|x-n8n-api-key|x-awan-signature|secret|token)(["\']?\s*[=:]\s*["\']?)(Bearer\s+)?[^\s"\'&,}]+/i', '$1$2[redacted]', $s) ?? $s;
+    $s = preg_replace('/\bsk-ant-[A-Za-z0-9_\-]{16,}/', '[redacted]', $s) ?? $s;                       // Claude / Anthropic API keys
+    $s = preg_replace('/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}/', '[redacted]', $s) ?? $s;        // OpenAI-style keys
+    $s = preg_replace('/\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/', '[redacted]', $s) ?? $s; // JWTs (n8n API keys, OAuth tokens)
     $s = preg_replace('/Bearer\s+[A-Za-z0-9._\-~+\/]+=*/i', 'Bearer [redacted]', $s) ?? $s;
     $s = preg_replace('/\bep_[a-z]+_[A-Za-z0-9]{6,16}_[A-Za-z0-9]{16,}\b/', '[redacted]', $s) ?? $s; // EduPortal API keys
     return preg_replace('/\bEA[A-Za-z0-9]{40,}\b/', '[redacted]', $s) ?? $s; // Meta access tokens
