@@ -97,10 +97,10 @@ class AiAgentController
 
     public function install(): void
     {
-        if (!can('system.manage') && !can('automation.manage')) abort(403);
+        if (!can('system.manage')) abort(403); // changes the database schema: Super Admin only
         try {
             AiAgentService::install();
-            AuditService::log('ai.install', 'settings', null, 'Created the AI Employees tables (migration 017)');
+            AuditService::log('ai.install', 'settings', null, 'Applied the AI Employees migrations (017–020)');
             flash('success', 'AI Employees is ready. Your three existing automations are already on the team.');
         } catch (\Throwable $e) {
             log_error('ai install failed: ' . $e->getMessage());
@@ -175,6 +175,7 @@ class AiAgentController
     public function decide(): void
     {
         if (!AiAgentService::ready()) json_out(['ok' => false, 'error' => 'Not set up'], 409);
+        if (!AiAgentService::taskVisible((int)input('id'))) json_out(['ok' => false, 'error' => 'Task not found'], 404);
         $d = (string)input('decision');
         if (!in_array($d, ['approve', 'reject'], true)) json_out(['ok' => false, 'error' => 'Choose approve or reject'], 422);
         $u = auth_user();
@@ -204,26 +205,28 @@ class AiAgentController
         if (!AiAgentService::ready()) json_out(['ok' => false], 404);
         $st = db()->prepare('SELECT t.*, a.name AS agent_name, a.icon, a.color, a.source AS agent_source, a.workflow_url, ct.name AS contact_name, ct.wa_id, u.name AS decided_by_name, p.title AS parent_title, pa.name AS parent_agent
                              FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id LEFT JOIN conversations cv ON cv.id=t.conversation_id LEFT JOIN contacts ct ON ct.id=cv.contact_id
-                             LEFT JOIN users u ON u.id=t.decided_by LEFT JOIN ai_agent_tasks p ON p.id=t.parent_task_id LEFT JOIN ai_agents pa ON pa.id=p.agent_id WHERE t.id=?');
+                             LEFT JOIN users u ON u.id=t.decided_by LEFT JOIN ai_agent_tasks p ON p.id=t.parent_task_id LEFT JOIN ai_agents pa ON pa.id=p.agent_id WHERE t.id=?' . AiAgentService::scopeSql());
         $st->execute([(int)input('id')]);
         $t = $st->fetch();
-        if (!$t) json_out(['ok' => false, 'error' => 'Task not found'], 404);
+        if (!$t) json_out(['ok' => false, 'error' => 'Task not found'], 404); // also when it belongs to a WhatsApp number the user may not access
+        $detail = can('automation.manage'); // input / result / error / references / notes are execution details: managers of automation only
         $ev = db()->prepare('SELECT kind, status, message, created_at FROM ai_agent_events WHERE task_id=? ORDER BY id'); $ev->execute([$t['id']]);
         $pi = AiAgentService::progressInfo($t['status'], $t['progress'], $t['agent_source']);
-        $sub = db()->prepare('SELECT t.id, t.title, t.status, a.name AS agent_name FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id WHERE t.parent_task_id=? ORDER BY t.id'); $sub->execute([$t['id']]);
+        $sub = db()->prepare('SELECT t.id, t.title, t.status, a.name AS agent_name FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id LEFT JOIN conversations cv ON cv.id=t.conversation_id WHERE t.parent_task_id=?' . AiAgentService::scopeSql() . ' ORDER BY t.id'); $sub->execute([$t['id']]);
         json_out(['ok' => true, 'task' => [
             'id' => (int)$t['id'], 'title' => $t['title'], 'status' => $t['status'], 'progress' => $pi['pct'], 'state_text' => $pi['text'], 'kind' => $t['kind'],
             'agent' => ['name' => $t['agent_name'], 'icon' => $t['icon'], 'color' => $t['color']],
             'contact' => $t['conversation_id'] ? ['name' => $t['contact_name'] ?: '+' . $t['wa_id'], 'url' => url('/inbox?c=' . (int)$t['conversation_id'])] : null,
-            'input' => $t['input_summary'], 'output' => $t['output'], 'error' => $t['error'],
-            'decision' => $t['decision'], 'decision_note' => $t['decision_note'], 'decided_by' => $t['decided_by_name'], 'decided_at' => $t['decided_at'] ? fmt_datetime($t['decided_at']) : null,
+            'details_hidden' => !$detail,
+            'input' => $detail ? $t['input_summary'] : null, 'output' => $detail ? $t['output'] : null, 'error' => $detail ? $t['error'] : null,
+            'decision' => $t['decision'], 'decision_note' => $detail ? $t['decision_note'] : null, 'decided_by' => $t['decided_by_name'], 'decided_at' => $t['decided_at'] ? fmt_datetime($t['decided_at']) : null,
             'created' => fmt_datetime($t['created_at']), 'started' => $t['started_at'] ? fmt_datetime($t['started_at']) : null, 'finished' => $t['finished_at'] ? fmt_datetime($t['finished_at']) : null,
             'duration_ms' => $t['duration_ms'] !== null ? (int)$t['duration_ms'] : null,
             'parent' => $t['parent_title'] ? ['title' => $t['parent_title'], 'agent' => $t['parent_agent']] : null,
             'children' => $sub->fetchAll(),
-            'refs' => self::refLinks(AiAgentService::refs((int)$t['id']), (string)($t['workflow_url'] ?? '')),
+            'refs' => $detail ? self::refLinks(AiAgentService::refs((int)$t['id']), (string)($t['workflow_url'] ?? '')) : [],
             'events' => array_map(fn($e) => ['kind' => $e['kind'], 'label' => (AiAgentService::EVENT_KINDS[$e['kind']] ?? ['Update'])[0], 'tone' => (AiAgentService::EVENT_KINDS[$e['kind']] ?? [1 => 'off'])[1],
-                'icon' => (AiAgentService::EVENT_KINDS[$e['kind']] ?? [2 => 'fa-circle-info'])[2], 'status' => $e['status'], 'message' => $e['message'], 'at' => fmt_datetime($e['created_at']), 'iso' => date('c', strtotime($e['created_at']))], $ev->fetchAll()),
+                'icon' => (AiAgentService::EVENT_KINDS[$e['kind']] ?? [2 => 'fa-circle-info'])[2], 'status' => $e['status'], 'message' => $detail ? $e['message'] : (AiAgentService::EVENT_KINDS[$e['kind']] ?? ['Update'])[0], 'at' => fmt_datetime($e['created_at']), 'iso' => date('c', strtotime($e['created_at']))], $ev->fetchAll()),
         ]]);
     }
 }

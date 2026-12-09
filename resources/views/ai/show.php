@@ -81,7 +81,7 @@ $agentJson = ['id' => (int)$a['id'], 'name' => $a['name'], 'role' => $a['role'],
           <thead><tr><th>Task</th><th>Status</th><th class="d-none d-md-table-cell">Customer</th><th class="text-end d-none d-sm-table-cell">Duration</th><th class="text-end">When</th></tr></thead><tbody>
           <?php foreach ($tasks as $t): [$lbl, $tone, $ic] = ai_status_meta($t['status']); ?>
             <tr data-task="<?= (int)$t['id'] ?>" role="button" tabindex="0">
-              <td class="ai-hist-title"><div class="text-truncate fw-semibold"><?= e($t['title']) ?></div><?php if ($t['error'] && in_array($t['status'], ['failed', 'cancelled'], true)): ?><div class="small text-danger text-truncate"><?= e($t['error']) ?></div><?php elseif ($t['output']): ?><div class="small text-muted text-truncate"><?= e(mb_strimwidth((string)$t['output'], 0, 120, '…')) ?></div><?php endif; ?></td>
+              <td class="ai-hist-title"><div class="text-truncate fw-semibold"><?= e($t['title']) ?></div><?php if ($manage && $t['error'] && in_array($t['status'], ['failed', 'cancelled'], true)): ?><div class="small text-danger text-truncate"><?= e($t['error']) ?></div><?php elseif ($manage && $t['output']): ?><div class="small text-muted text-truncate"><?= e(mb_strimwidth((string)$t['output'], 0, 120, '…')) ?></div><?php endif; ?></td>
               <td><span class="ai-status tone-<?= $tone ?>"><i class="fa-solid <?= $ic ?>"></i> <?= $lbl ?></span></td>
               <td class="d-none d-md-table-cell small"><?= ($t['contact_name'] || $t['wa_id']) ? e($t['contact_name'] ?: '+' . $t['wa_id']) : '<span class="text-muted">—</span>' ?></td>
               <td class="text-end d-none d-sm-table-cell small"><?= e(ai_dur($t['duration_ms'] !== null ? (int)$t['duration_ms'] : null)) ?></td>
@@ -116,7 +116,7 @@ $agentJson = ['id' => (int)$a['id'], 'name' => $a['name'], 'role' => $a['role'],
           <?php else: ?><div class="card-body small text-muted">No responsibilities written yet.<?= $manage ? ' Use Edit to add them.' : '' ?></div><?php endif; ?>
         </div>
 
-        <?php if (!$a['source']): ?>
+        <?php if (!$a['source'] && $manage): ?>
         <div class="card ep-card mb-3">
           <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-plug"></i></span><div><div class="ep-ch-t">Connect from n8n</div><div class="ep-ch-s">HTTP Request node → POST</div></div></div>
           <div class="card-body">
@@ -129,7 +129,7 @@ $agentJson = ['id' => (int)$a['id'], 'name' => $a['name'], 'role' => $a['role'],
             <p class="small text-muted mb-0 mt-2">Send it again with the same <code>external_id</code> to update progress or finish (<code>status</code>: queued, running, needs_approval, completed, failed). Hand work to another employee with <code>"parent": {"agent": "…", "external_id": "…"}</code>. Read an approval with <code>"action": "get"</code>. Send <code>progress</code> (0–100) only if your workflow really knows it — otherwise the dashboard shows the execution state. Log to the activity with <code>"action": "log", "message": "…"</code> and <code>"event": "response" | "escalated" | "error"</code>.</p>
           </div>
         </div>
-        <?php else: ?>
+        <?php elseif ($a['source']): ?>
         <div class="card ep-card mb-3"><div class="card-body small text-muted"><i class="fa-solid fa-circle-info me-1"></i> Built-in employee: its tasks are recorded automatically from the inbox. Settings live under
           <?= $a['source'] === 'n8n_reply' ? '<a href="' . url('/integrations/whatsapp') . '">Integrations → WhatsApp</a> (Auto-reply per number) and <a href="' . url('/integrations/n8n') . '">n8n</a>' : ($a['source'] === 'rules' ? '<a href="' . url('/automation') . '">Automation Settings</a>' : '<a href="' . url('/integrations/eduportal') . '">Integrations → EduPortal</a>') ?>.</div></div>
         <?php endif; ?>
@@ -137,7 +137,7 @@ $agentJson = ['id' => (int)$a['id'], 'name' => $a['name'], 'role' => $a['role'],
         <div class="card ep-card">
           <div class="card-header ep-ch"><span class="ep-ch-ic"><i class="fa-solid fa-wave-square"></i></span><div><div class="ep-ch-t">Recent activity</div><div class="ep-ch-s">Events with time and execution status</div></div></div>
           <ol class="ai-evs compact">
-            <?php foreach ($events as $ev) echo ai_event_row($ev, (int)$ev['agent_id'] !== (int)$a['id'] || !empty($ev['to_name'])); ?>
+            <?php foreach ($events as $ev) echo ai_event_row($ev, (int)$ev['agent_id'] !== (int)$a['id'] || !empty($ev['to_name']), $manage); ?>
             <?php if (!$events): ?><li class="ai-ev-empty"><i class="fa-regular fa-moon"></i> No activity yet.</li><?php endif; ?>
           </ol>
         </div>

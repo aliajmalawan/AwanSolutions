@@ -15,13 +15,13 @@
       <div class="flex-grow-1">
         <h2 class="h5 mb-1" style="color:var(--navy)">One-time setup</h2>
         <p class="text-muted mb-0">AI Employees needs three new database tables (migration 017). They are added next to your data; nothing existing is changed.
-          Your WhatsApp AI agent, the rules assistant and the lead follow-up agent join the team automatically.</p>
+          Your CSR Agent (WhatsApp AI), the Rules Assistant and the Follow-up Agent join the team automatically.</p>
       </div>
-      <?php if (can('automation.manage') || can('system.manage')): ?>
+      <?php if (can('system.manage')): ?>
       <form method="post" action="<?= url('/ai-employees/install') ?>" class="m-0"><?= csrf_field() ?>
         <button class="btn btn-primary btn-lg"><i class="fa-solid fa-wand-magic-sparkles"></i> Set up AI Employees</button></form>
       <?php else: ?>
-      <div class="text-muted small">Ask an administrator to set it up.</div>
+      <div class="text-muted small">Ask the Super Admin to set it up.</div>
       <?php endif; ?>
     </div>
   </div>

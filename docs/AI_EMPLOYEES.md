@@ -83,6 +83,20 @@ API responses return ids, statuses and validation errors only, never configurati
 | No WhatsApp messages from the dashboard | Viewing, approving, pausing and editing send nothing. Test 49 checks the Graph API mock, the n8n webhook, the n8n API and the outbox |
 | Production data | Migrations 017–020 only create or alter the AI Employees tables. Nothing in the inbox's own tables is modified |
 
-## 6. Verified by
+## 6. Permissions
 
-`php tests/acceptance.php` uses a throw-away database. Tests 46–49 cover AI Employees, the Social Media department, execution references, secret handling and n8n workflow protection. Test 17 already guards the inbox's general credential exposure.
+Everything goes through the existing session login, the `role_permissions` middleware (`$perm(...)` on each route) and the global CSRF check. No new permission keys are added.
+
+| Who (default roles) | Can |
+|---|---|
+| Agent | Nothing. AI Employees is not in their menu, and its pages and JSON return 403 |
+| Manager (`reports.view`) | View the dashboard, departments, task list, agent pages and task status/timeline, **only for the WhatsApp numbers granted to them** (same rule as the inbox, `allowed_channel_ids`). A task on another number returns "not found". They do not see input, result, error text, execution references, decision notes or raw activity messages (they see the event type and task title instead), and they do not see the n8n wiring (agent API, callback) or the manage buttons |
+| Admin (`automation.manage`) | Everything above with full execution details, plus hire, edit, pause, delete and approve/reject (audit-logged) |
+| Super Admin (`system.manage`) | Also the database installer (*Set up AI Employees*, migrations 017–020) |
+| n8n (machine) | Only `/api/n8n/agent-task` and `/api/n8n/action` with `X-Awan-Signature` |
+
+There is no n8n management from the dashboard. The Channels → n8n overview needs `credentials.manage` and is read-only by default (section 5).
+
+## 7. Verified by
+
+`php tests/acceptance.php` uses a throw-away database. Tests 46–51 cover AI Employees, the Social Media department, execution references, secret handling, n8n workflow protection, the search/filter UI and permissions. Test 17 already guards the inbox's general credential exposure.

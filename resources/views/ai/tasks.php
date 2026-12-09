@@ -40,8 +40,8 @@ $bySource = array_column($agents, 'source', 'id');
         <?php foreach ($tasks as $t): [$lbl, $tone, $ic] = ai_status_meta($t['status']); $pi = AI::progressInfo($t['status'], $t['progress'], $t['agent_source']); ?>
           <tr data-task="<?= (int)$t['id'] ?>" role="button" tabindex="0" aria-label="Open task <?= e($t['title']) ?>">
             <td data-label="Task" class="ai-tt-title"><div class="fw-semibold text-truncate"><?= e($t['title']) ?></div>
-              <?php if ($t['error'] && in_array($t['status'], ['failed', 'cancelled'], true)): ?><div class="small text-danger text-truncate"><?= e($t['error']) ?></div>
-              <?php elseif ($t['output']): ?><div class="small text-muted text-truncate"><?= e(mb_strimwidth((string)$t['output'], 0, 120, '…')) ?></div><?php endif; ?></td>
+              <?php if ($manage && $t['error'] && in_array($t['status'], ['failed', 'cancelled'], true)): ?><div class="small text-danger text-truncate"><?= e($t['error']) ?></div>
+              <?php elseif ($manage && $t['output']): ?><div class="small text-muted text-truncate"><?= e(mb_strimwidth((string)$t['output'], 0, 120, '…')) ?></div><?php endif; ?></td>
             <td data-label="AI employee"><span class="d-inline-flex align-items-center gap-2"><?= ai_avatar(['color' => $t['color'], 'icon' => $t['icon']], 'xs') ?><span class="text-nowrap"><?= e($t['agent_name']) ?></span></span></td>
             <td data-label="Status"><span class="ai-status tone-<?= $tone ?>"><i class="fa-solid <?= $ic ?>"></i> <?= $lbl ?></span></td>
             <td data-label="Execution" class="ai-tt-exec">

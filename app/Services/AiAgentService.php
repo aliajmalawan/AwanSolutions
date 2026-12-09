@@ -417,6 +417,8 @@ final class AiAgentService
                 $st = db()->prepare('SELECT id FROM ai_agent_tasks WHERE agent_id=? AND conversation_id=? ORDER BY id DESC LIMIT 1'); $st->execute([$agentId, $convId]);
                 $taskId = ($v = $st->fetchColumn()) ? (int)$v : null;
             }
+            // without a task the event is not tied to a conversation, so it cannot be channel-scoped: keep the customer out of it
+            if (!$taskId) $msg = "The AI escalated conversation #$convId to a human" . ($detail ? ' — “' . mb_strimwidth(trim($detail), 0, 200, '…') . '”' : '');
             self::event($agentId, $taskId, $msg, 'escalated', null, 'escalated');
             self::touch($agentId);
         } catch (\Throwable $e) { log_error('ai agent escalation record failed: ' . $e->getMessage()); }
@@ -515,11 +517,11 @@ final class AiAgentService
                     MAX(COALESCE(finished_at, started_at, created_at)) AS last_run
                   FROM ai_agent_tasks GROUP BY agent_id") as $r) $stats[(int)$r['agent_id']] = $r;
         $cur = [];
-        foreach (db()->query("SELECT t.* FROM ai_agent_tasks t JOIN (SELECT agent_id, MAX(id) id FROM ai_agent_tasks WHERE status IN ('running','queued') GROUP BY agent_id) x ON x.id=t.id") as $r) $cur[(int)$r['agent_id']] = $r;
+        foreach (db()->query("SELECT t.* FROM ai_agent_tasks t JOIN (SELECT t0.agent_id, MAX(t0.id) id FROM ai_agent_tasks t0 LEFT JOIN conversations c0 ON c0.id=t0.conversation_id WHERE t0.status IN ('running','queued')" . self::scopeSql('t0', 'c0') . " GROUP BY t0.agent_id) x ON x.id=t.id") as $r) $cur[(int)$r['agent_id']] = $r;
         $wait = [];
-        foreach (db()->query("SELECT t.* FROM ai_agent_tasks t JOIN (SELECT agent_id, MAX(id) id FROM ai_agent_tasks WHERE status='needs_approval' GROUP BY agent_id) x ON x.id=t.id") as $r) $wait[(int)$r['agent_id']] = $r;
+        foreach (db()->query("SELECT t.* FROM ai_agent_tasks t JOIN (SELECT t0.agent_id, MAX(t0.id) id FROM ai_agent_tasks t0 LEFT JOIN conversations c0 ON c0.id=t0.conversation_id WHERE t0.status='needs_approval'" . self::scopeSql('t0', 'c0') . " GROUP BY t0.agent_id) x ON x.id=t.id") as $r) $wait[(int)$r['agent_id']] = $r;
         $last = [];
-        foreach (db()->query("SELECT t.agent_id, t.status, t.title FROM ai_agent_tasks t JOIN (SELECT agent_id, MAX(id) id FROM ai_agent_tasks WHERE status IN ('completed','failed','cancelled') GROUP BY agent_id) x ON x.id=t.id") as $r) $last[(int)$r['agent_id']] = $r;
+        foreach (db()->query("SELECT t.agent_id, t.status, t.title FROM ai_agent_tasks t JOIN (SELECT t0.agent_id, MAX(t0.id) id FROM ai_agent_tasks t0 LEFT JOIN conversations c0 ON c0.id=t0.conversation_id WHERE t0.status IN ('completed','failed','cancelled')" . self::scopeSql('t0', 'c0') . " GROUP BY t0.agent_id) x ON x.id=t.id") as $r) $last[(int)$r['agent_id']] = $r;
 
         $n8n = N8nService::configured();
         $lockedDepts = array_column(array_filter(self::departments(), fn($d) => $d['locked']), 'name');
@@ -559,6 +561,27 @@ final class AiAgentService
 
     /** Tasks for the board / history. */
     /**
+     * Channel scope for the signed-in user, the same rule as the inbox (allowed_channel_ids): a task linked to a WhatsApp conversation
+     * on a number the user may not access is invisible to them — list, count, detail, activity and agent cards alike.
+     * Tasks without a conversation (n8n content work etc.) are not channel-bound. No signed-in user (CLI / machine API) = no scope.
+     * @param string $t task alias  @param string $cv conversations alias (must be LEFT JOINed on t.conversation_id)
+     */
+    public static function scopeSql(string $t = 't', string $cv = 'cv'): string
+    {
+        if (!function_exists('auth_user') || !auth_user()) return '';
+        $allowed = allowed_channel_ids();
+        if ($allowed === null) return '';
+        return $allowed ? " AND ($t.conversation_id IS NULL OR $cv.channel_id IN (" . implode(',', array_map('intval', $allowed)) . '))' : " AND $t.conversation_id IS NULL";
+    }
+
+    /** Is this task visible to the signed-in user (channel scope)? */
+    public static function taskVisible(int $taskId): bool
+    {
+        $st = db()->prepare('SELECT 1 FROM ai_agent_tasks t LEFT JOIN conversations cv ON cv.id=t.conversation_id WHERE t.id=?' . self::scopeSql()); $st->execute([$taskId]);
+        return (bool)$st->fetchColumn();
+    }
+
+    /**
      * Task filters shared by the board, the Tasks page and the agent history:
      *   agent_id, status (list), q (title / input / result / error / customer), department, from / to (Y-m-d, by created date).
      * @return array{0:string,1:array} WHERE clause + params (aliases: t = task, a = agent, ct = contact)
@@ -578,7 +601,7 @@ final class AiAgentService
             $w[] = '(t.title LIKE ? OR t.input_summary LIKE ? OR t.output LIKE ? OR t.error LIKE ? OR ct.name LIKE ? OR ct.wa_id LIKE ? OR t.external_id LIKE ?)';
             array_push($a, $like, $like, $like, $like, $like, $like, $like);
         }
-        return [implode(' AND ', $w), $a];
+        return [implode(' AND ', $w) . self::scopeSql(), $a];
     }
 
     private const TASK_FROM = 'FROM ai_agent_tasks t JOIN ai_agents a ON a.id=t.agent_id LEFT JOIN conversations cv ON cv.id=t.conversation_id LEFT JOIN contacts ct ON ct.id=cv.contact_id';
@@ -625,7 +648,8 @@ final class AiAgentService
     {
         $st = db()->prepare('SELECT e.*, a.name AS agent_name, a.icon, a.color, a.source, ta.name AS to_name, ta.color AS to_color, t.title AS task_title, t.status AS task_status, t.conversation_id
                              FROM ai_agent_events e JOIN ai_agents a ON a.id=e.agent_id
-                             LEFT JOIN ai_agents ta ON ta.id=e.to_agent_id LEFT JOIN ai_agent_tasks t ON t.id=e.task_id' . ($agentId ? ' WHERE e.agent_id=? OR e.to_agent_id=?' : '') . ' ORDER BY e.id DESC LIMIT ' . max(1, min(200, $limit)));
+                             LEFT JOIN ai_agents ta ON ta.id=e.to_agent_id LEFT JOIN ai_agent_tasks t ON t.id=e.task_id LEFT JOIN conversations cv ON cv.id=t.conversation_id
+                             WHERE 1=1' . ($agentId ? ' AND (e.agent_id=? OR e.to_agent_id=?)' : '') . self::scopeSql() . ' ORDER BY e.id DESC LIMIT ' . max(1, min(200, $limit)));
         $st->execute($agentId ? [$agentId, $agentId] : []);
         return $st->fetchAll();
     }

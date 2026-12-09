@@ -99,7 +99,7 @@ $kindCount = array_count_values(array_column($events, 'kind'));
     <?php endforeach; ?>
   </div>
   <ol class="ai-evs">
-    <?php foreach ($events as $ev) echo ai_event_row($ev); ?>
+    <?php foreach ($events as $ev) echo ai_event_row($ev, true, $manage); ?>
     <li class="ai-ev-empty"<?= $events ? ' hidden' : '' ?>><i class="fa-regular fa-moon"></i> <span data-all="Activity appears here as soon as an AI employee receives its first task." data-none="No events of this type in the latest <?= count($events) ?>."><?= $events ? '' : 'Activity appears here as soon as an AI employee receives its first task.' ?></span></li>
   </ol>
 </div>

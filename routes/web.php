@@ -71,7 +71,7 @@ return [
     ['GET',  '/ai-employees/task',     [AiAgentController::class, 'task'],    $perm('reports.view|automation.manage')],
     ['GET',  '/ai-employees/department', [AiAgentController::class, 'department'], $perm('reports.view|automation.manage')],
     ['GET',  '/ai-employees/tasks',    [AiAgentController::class, 'tasks'],   $perm('reports.view|automation.manage')],
-    ['POST', '/ai-employees/install',  [AiAgentController::class, 'install'], $perm('automation.manage|system.manage')],
+    ['POST', '/ai-employees/install',  [AiAgentController::class, 'install'], $perm('system.manage')],
     ['POST', '/ai-employees/save',     [AiAgentController::class, 'save'],    $perm('automation.manage')],
     ['POST', '/ai-employees/toggle',   [AiAgentController::class, 'toggle'],  $perm('automation.manage')],
     ['POST', '/ai-employees/delete',   [AiAgentController::class, 'delete'],  $perm('automation.manage')],

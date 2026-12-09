@@ -2782,6 +2782,57 @@ $test(50, 'AI Employees UX: task search + filters, agent search + status filters
     $v = $app->get('/ai-employees/view?id=' . $pl)['body'];
     t_ok(str_contains($v, 'Planned role — no tasks yet') && str_contains($v, 'No finished tasks in the last 7 days') && !str_contains($v, 'id="aiChart"'), 'a planned employee shows helpful empty states instead of an empty table and a flat chart');
 });
+// ---------------------------------------------------------------------------------------------------- TEST 51
+$test(51, 'AI Employees permissions: existing middleware, only automation managers change agents or see execution details, channel-scoped visibility, no n8n management from the dashboard', 'auto', function () use ($app, $appBase, $tmp, $one, $all, $pdo, &$CH, &$ids, $agentPass, $n8nSecret) {
+    $app->form('/agents', ['name' => 'Manager 51', 'email' => 'mgr51@acceptance.test', 'password' => $agentPass, 'role' => 'manager', 'status' => 'active', 'channels' => [$CH[2]['id']]]);
+    $pdo->prepare('UPDATE users SET must_change_password=0 WHERE email=?')->execute(['mgr51@acceptance.test']);
+    $mgr = new Client($appBase, 'mgr51', $tmp);
+    t_ok($mgr->login('mgr51@acceptance.test', $agentPass) && $one("SELECT r.name FROM users u JOIN roles r ON r.id=u.role_id WHERE u.email='mgr51@acceptance.test'") === 'manager', 'a manager (reports.view, number 2 only) can sign in');
+
+    // who may open it at all
+    $agentC = $ids['c1'];
+    t_ok($agentC->get('/ai-employees')['code'] === 403 && $agentC->get('/ai-employees/tasks')['code'] === 403 && ($agentC->json('/ai-employees/task?id=1')['ok'] ?? false) !== true, 'an agent (no reports.view / automation.manage) cannot open AI Employees, the task list or task details');
+    $dash = $mgr->get('/ai-employees');
+    t_ok($dash['code'] === 200 && !str_contains($dash['body'], 'data-mode="new"') && !str_contains($dash['body'], 'AI_CAN_MANAGE = true'), 'a manager can view the dashboard, without Hire / manage controls');
+
+    // channel scope: number 1's WhatsApp conversations are invisible to a number-2 manager
+    $t1 = (int)$one("SELECT t.id FROM ai_agent_tasks t JOIN conversations cv ON cv.id=t.conversation_id WHERE cv.channel_id=? ORDER BY t.id DESC LIMIT 1", [$CH[1]['id']]);
+    $name1 = (string)$one('SELECT ct.name FROM ai_agent_tasks t JOIN conversations cv ON cv.id=t.conversation_id JOIN contacts ct ON ct.id=cv.contact_id WHERE t.id=?', [$t1]);
+    t_ok($t1 > 0 && $name1 !== '', 'there are AI tasks on number 1 (' . $name1 . ')');
+    $mj = $mgr->req('GET', '/ai-employees/task?id=' . $t1, ['headers' => ['Accept: application/json']]);
+    t_ok($mj['code'] === 404 && ($app->json('/ai-employees/task?id=' . $t1)['ok'] ?? false) === true, 'the manager gets “not found” for a number-1 task; the Super Admin can open it');
+    $mt = $mgr->get('/ai-employees/tasks?q=' . rawurlencode($name1))['body']; $at = $app->get('/ai-employees/tasks?q=' . rawurlencode($name1))['body'];
+    t_ok(!str_contains($mt, 'data-task="' . $t1 . '"') && str_contains($at, 'data-task="' . $t1 . '"'), 'number-1 tasks are not in the manager’s task list');
+    $md = $mgr->get('/ai-employees')['body'];
+    t_ok(!preg_match('~data-task="' . $t1 . '"~', $md) && !str_contains($md, 'Fees are 5000.') && !str_contains($md, 'What are the fees?'), 'nor on the manager’s board, agent cards or activity (no customer messages or AI replies from number 1)');
+    $mv = $mgr->get('/ai-employees/view?id=' . (int)$one("SELECT id FROM ai_agents WHERE slug='whatsapp-ai'"))['body'];
+    t_ok(!str_contains($mv, 'data-task="' . $t1 . '"'), 'nor in the CSR Agent’s history');
+
+    // execution details only for automation managers
+    $ux = (int)$one("SELECT id FROM ai_agent_tasks WHERE external_id='leak-1'");
+    $mjx = $mgr->json('/ai-employees/task?id=' . $ux); $ajx = $app->json('/ai-employees/task?id=' . $ux);
+    t_ok(($mjx['ok'] ?? false) === true && ($mjx['task']['details_hidden'] ?? false) === true && $mjx['task']['input'] === null && $mjx['task']['output'] === null && $mjx['task']['error'] === null && $mjx['task']['refs'] === []
+        && !array_filter($mjx['task']['events'] ?? [], fn($e) => str_contains($e['message'], 'redacted') || str_contains($e['message'], 'Debug')), 'a manager sees the task status and timeline labels, but not its input, result, error, references or raw activity text');
+    t_ok(($ajx['task']['details_hidden'] ?? true) === false && $ajx['task']['output'] !== null && $ajx['task']['refs'] !== [], 'the Super Admin sees the full execution details');
+    $mtl = $mgr->get('/ai-employees/tasks?q=Leaky')['body'];
+    t_ok(str_contains($mtl, 'Leaky') && !str_contains($mtl, 'credential x-api-key') && !str_contains($mtl, '[redacted]'), 'the manager’s task list shows titles without result / error text');
+    $cb = (int)$one("SELECT id FROM ai_agents WHERE name='Callback Bot'");
+    $mcv = $mgr->get('/ai-employees/view?id=' . $cb)['body'];
+    t_ok(!str_contains($mcv, 'Connect from n8n') && !str_contains($mcv, '/api/n8n/agent-task') && !str_contains($mcv, 'data-mode="edit"') && !str_contains($mcv, 'has_callback'), 'the manager does not get the n8n wiring (agent API, callback state) or the Edit / Pause buttons');
+
+    // no changes without automation.manage; installer only for system.manage
+    $st0 = $one('SELECT status FROM ai_agents WHERE id=?', [$cb]); $n0 = (int)$one('SELECT COUNT(*) FROM ai_agents');
+    $codes = [
+        $mgr->form('/ai-employees/toggle', ['id' => $cb])['code'], $mgr->form('/ai-employees/save', ['name' => 'Rogue', 'role' => 'x'])['code'],
+        $mgr->form('/ai-employees/delete', ['id' => $cb])['code'], $mgr->api('/ai-employees/decide', ['id' => $ux, 'decision' => 'approve'])['code'], $mgr->form('/ai-employees/install')['code'],
+    ];
+    t_ok($codes === [403, 403, 403, 403, 403] && $one('SELECT status FROM ai_agents WHERE id=?', [$cb]) === $st0 && (int)$one('SELECT COUNT(*) FROM ai_agents') === $n0, 'toggle, hire, delete, approve and install are refused (403) for a manager and change nothing ' . json_encode($codes));
+    t_ok($app->req('POST', '/ai-employees/toggle', ['form' => ['id' => $cb]])['code'] === 403 && $one('SELECT status FROM ai_agents WHERE id=?', [$cb]) === $st0, 'even the Super Admin cannot change anything without a CSRF token');
+    $n8n = $mgr->get('/channels/n8n');
+    t_ok(!str_contains($n8n['body'], 'wfMaster') && !str_contains($n8n['body'], '"workflows"'), 'the n8n management overview is not available to a manager (credentials.manage only)');
+    $all3 = $dash['body'] . $mt . $mv . $mcv . json_encode($mjx);
+    t_ok(!str_contains($all3, $n8nSecret) && !str_contains($all3, (string)getenv('N8N_API_KEY')), 'no n8n secret or API key reaches the manager’s pages');
+});
 // ====================================================== run ======================================================
 $only = $opts['only']; $totalFail = 0; $rows = [];
 foreach ($tests as $n => $t) {

@@ -55,7 +55,8 @@ if (!function_exists('ai_status_meta')) {
         return $bar . ($meta ? '<div class="ai-now-meta">' . $m . '<span title="' . e(fmt_datetime($since)) . '">' . ($t['status'] === 'queued' ? 'queued ' : 'started ') . e(ai_ago($since)) . '</span></div>' : '');
     }
     /** One activity row (dashboard panel, agent page). */
-    function ai_event_row(array $ev, bool $showAgent = true): string
+    /** @param bool $detail false = execution details hidden (no automation.manage): the event kind and task title replace the raw message */
+    function ai_event_row(array $ev, bool $showAgent = true, bool $detail = true): string
     {
         [$kl, $kt, $ki] = \App\Services\AiAgentService::EVENT_KINDS[$ev['kind']] ?? ['Update', 'off', 'fa-circle-info'];
         $st = $ev['status'] ?? null;
@@ -70,7 +71,7 @@ if (!function_exists('ai_status_meta')) {
               <span class="ai-ev-kind tone-<?= $kt ?>"><?= e($kl) ?></span>
               <time datetime="<?= e(date('c', strtotime($ev['created_at']))) ?>" title="<?= e(fmt_datetime($ev['created_at'])) ?>"><?= e(date('H:i:s', strtotime($ev['created_at']))) ?> · <?= e(ai_ago($ev['created_at'])) ?></time>
             </div>
-            <div class="ai-ev-msg"><?= e($ev['message']) ?></div>
+            <div class="ai-ev-msg"><?= $detail ? e($ev['message']) : e($kl . (!empty($ev['task_title']) ? ': ' . $ev['task_title'] : '')) ?></div>
             <?php if ($sl || $now): ?>
             <div class="ai-ev-foot">
               <?php if ($sl): ?><span class="ai-status tone-<?= $stn ?>" title="Execution status at this moment"><?= e($sl) ?></span><?php endif; ?>
@@ -169,8 +170,8 @@ if (!function_exists('ai_status_meta')) {
             <?php if ($pi['pct'] !== null): ?><div class="ai-bar"><span style="width:<?= max(3, $pi['pct']) ?>%"></span></div><div class="ai-task-exec"><?= $pi['pct'] ?>%</div>
             <?php else: ?><div class="ai-task-exec"><i class="fa-solid <?= $t['status'] === 'running' ? 'fa-gear fa-spin' : 'fa-hourglass-half' ?>"></i> <?= e($pi['text']) ?></div><?php endif; ?>
           <?php endif; ?>
-          <?php if ($t['status'] === 'needs_approval' && $t['output']): ?><div class="ai-task-out"><?= e(mb_strimwidth((string)$t['output'], 0, 150, '…')) ?></div><?php endif; ?>
-          <?php if (in_array($t['status'], ['failed', 'cancelled'], true) && $t['error']): ?><div class="ai-task-err"><?= e(mb_strimwidth((string)$t['error'], 0, 110, '…')) ?></div><?php endif; ?>
+          <?php if ($manage && $t['status'] === 'needs_approval' && $t['output']): ?><div class="ai-task-out"><?= e(mb_strimwidth((string)$t['output'], 0, 150, '…')) ?></div><?php endif; ?>
+          <?php if ($manage && in_array($t['status'], ['failed', 'cancelled'], true) && $t['error']): ?><div class="ai-task-err"><?= e(mb_strimwidth((string)$t['error'], 0, 110, '…')) ?></div><?php endif; ?>
           <div class="ai-task-foot">
             <?php if ($t['contact_name'] || $t['wa_id']): ?><span><i class="fa-brands fa-whatsapp"></i> <?= e($t['contact_name'] ?: '+' . $t['wa_id']) ?></span><?php elseif ($t['kind']): ?><span><i class="fa-solid fa-tag"></i> <?= e(str_replace('_', ' ', $t['kind'])) ?></span><?php else: ?><span></span><?php endif; ?>
             <?php if ($t['status'] === 'needs_approval' && $manage): ?><span class="ai-review">Review <i class="fa-solid fa-arrow-right"></i></span>
