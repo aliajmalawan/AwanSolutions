@@ -2454,10 +2454,30 @@ $test(46, 'AI Employees: n8n reports tasks, hand-offs and approvals; WhatsApp AI
     t_ok($x['code'] === 200 && (int)$one("SELECT COUNT(*) FROM ai_agent_events WHERE message='Picked 3 colour palettes' AND task_id=?", [$d['id'] ?? 0]) === 1, 'log messages are added to the activity feed');
 
     // pages
+    $cmd = $app->api('/ai-employees/command', ['instruction' => 'Prepare next week’s campaign plan']);
+    t_ok($cmd['code'] === 200 && ($cmd['json']['command']['status'] ?? '') === 'queued'
+        && (int)$one("SELECT COUNT(*) FROM ai_task_commands WHERE instruction='Prepare next week’s campaign plan' AND status='queued'") === 1,
+        'the Command Center queues a text instruction for the future orchestrator');
+    $recent = $app->json('/ai-employees/commands');
+    t_ok(($recent['ok'] ?? false) === true && count($recent['commands'] ?? []) >= 1
+        && ($recent['commands'][0]['instruction'] ?? '') === 'Prepare next week’s campaign plan',
+        'the Command Center returns the latest queued submissions');
+    $voiceFile = $tmp . '/command-voice.ogg';
+    file_put_contents($voiceFile, 'OggSvoice-test');
+    $voice = $app->req('POST', '/ai-employees/command', [
+        'multipart' => ['instruction' => '', 'audio' => new CURLFile($voiceFile, 'audio/ogg', 'command-voice.ogg')],
+        'headers' => ['X-CSRF-Token: ' . $app->token(), 'Accept: application/json'],
+    ]);
+    t_ok($voice['code'] === 200 && ($voice['json']['command']['input_type'] ?? '') === 'voice'
+        && (int)$one("SELECT COUNT(*) FROM ai_task_commands WHERE input_type='voice' AND audio_path IS NOT NULL AND status='queued'") === 1,
+        'a recorded voice instruction uploads to private storage and queues as a voice task');
     $pg = $app->get('/ai-employees');
     t_ok($pg['code'] === 200 && str_contains($pg['body'], 'Test Planner') && str_contains($pg['body'], 'Plan next week') && str_contains($pg['body'], 'CSR Agent'), 'the AI Employees dashboard lists the team and the task board');
     t_ok(str_contains($pg['body'], 'AI Employee Command Center') && str_contains($pg['body'], 'id="aiCommandCenter"')
-        && strpos($pg['body'], 'id="aiCommandCenter"') < strpos($pg['body'], 'class="ep-kpis ai-kpis"'), 'the live AI Employee Command Center appears at the top of the dashboard');
+        && str_contains($pg['body'], 'id="aiCommandInstruction"') && str_contains($pg['body'], 'data-command-mic')
+        && str_contains($pg['body'], 'data-command-audio') && str_contains($pg['body'], 'data-command-send')
+        && str_contains($pg['body'], 'Recent task activity')
+        && strpos($pg['body'], 'id="aiCommandCenter"') < strpos($pg['body'], 'class="ep-kpis ai-kpis"'), 'the live AI Employee Command Center appears at the top with text, voice, submit and recent activity');
     $cards = []; foreach (preg_split('#(?=<article class="ai-agent )#', $pg['body']) as $chunk) if (preg_match('#<h3><a [^>]+>([^<]+)</a></h3>#', $chunk, $hm)) $cards[html_entity_decode($hm[1])] = substr($chunk, 0, strpos($chunk, '</article>') ?: strlen($chunk));
     $csrCard = $cards['CSR Agent'] ?? '';
     t_ok($csrCard && str_contains($csrCard, 'Customer Support') && str_contains($csrCard, 'Claude') && str_contains($csrCard, '>n8n<') && str_contains($csrCard, 'Customer queries') && str_contains($csrCard, 'Current task')

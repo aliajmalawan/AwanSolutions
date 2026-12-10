@@ -1,7 +1,7 @@
 <?php
 namespace App\Controllers;
 
-use App\Services\{AiAgentService, AuditService, N8nService};
+use App\Services\{AiAgentService, AiTaskCommandService, AuditService, N8nService};
 
 /** Dashboard → AI Employees: the AI team, live task board, approvals, history and performance. */
 class AiAgentController
@@ -19,12 +19,14 @@ class AiAgentController
             'completed' => AiAgentService::tasks(['status' => ['completed']], 12),
             'failed' => AiAgentService::tasks(['status' => ['failed', 'cancelled']], 12),
         ];
+        $u = auth_user();
         $data = [
             'title' => 'AI Employees', 'active' => 'ai', 'agents' => $agents, 'board' => $board,
             'events' => AiAgentService::events(60), 'daily' => AiAgentService::daily(),
             'summary' => $sum = AiAgentService::summary(), 'departments' => AiAgentService::departments(),
             'counts' => ['running' => $sum['running'], 'queued' => $sum['queued'], 'approval' => $sum['approval']],
             'manage' => can('automation.manage'), 'n8nOk' => N8nService::configured(),
+            'commands' => AiTaskCommandService::recent((int)($u['id'] ?? 0)),
         ];
         if (($_SERVER['HTTP_X_PARTIAL'] ?? '') === 'ai-live') { view('ai/_live', $data); return; } // auto-refresh swaps only the live part
         view('ai/index', $data);
@@ -184,6 +186,28 @@ class AiAgentController
         } catch (\RuntimeException $e) { json_out(['ok' => false, 'error' => $e->getMessage()], 409); }
         AuditService::log('ai.task_' . $r['decision'], 'ai_task', (int)input('id'), (string)input('note'));
         json_out(['ok' => true] + $r);
+    }
+
+    /** POST: queue a text / voice instruction for the future AI Task Orchestrator. */
+    public function commandSubmit(): void
+    {
+        if (!AiTaskCommandService::ready()) json_out(['ok' => false, 'error' => 'Command Center is not set up yet'], 409);
+        try {
+            $r = AiTaskCommandService::submit((string)input('instruction', ''), (int)(auth_user()['id'] ?? 0));
+            json_out(['ok' => true, 'command' => $r]);
+        } catch (\InvalidArgumentException $e) {
+            json_out(['ok' => false, 'error' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            log_error('AI command submit failed: ' . redact_secrets($e->getMessage()));
+            json_out(['ok' => false, 'error' => 'The task could not be submitted. Please try again.'], 500);
+        }
+    }
+
+    /** GET: latest submissions for the current administrator. */
+    public function commandRecent(): void
+    {
+        if (!AiTaskCommandService::ready()) json_out(['ok' => false, 'error' => 'Command Center is not set up yet'], 409);
+        json_out(['ok' => true, 'commands' => AiTaskCommandService::recent((int)(auth_user()['id'] ?? 0))]);
     }
 
     /** References for the drawer; an n8n execution gets an "open" link when the agent's workflow link tells us the n8n editor address. */

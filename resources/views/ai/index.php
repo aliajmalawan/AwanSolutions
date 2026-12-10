@@ -20,7 +20,7 @@ view('layout/header', compact('title', 'active'));
   </section>
 
   <div id="aiLive" data-refresh="15000">
-    <?php view('ai/_live', compact('agents', 'board', 'events', 'daily', 'counts', 'summary', 'departments', 'manage')); ?>
+    <?php view('ai/_live', compact('agents', 'board', 'events', 'daily', 'counts', 'summary', 'departments', 'commands', 'manage')); ?>
   </div>
 </div>
 <?php view('ai/_shared', ['manage' => $manage]); ?>

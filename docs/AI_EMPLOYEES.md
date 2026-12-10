@@ -1,14 +1,14 @@
 # AI Employees: architecture, database and security
 
-This document explains how the AI Employees dashboard fits into the existing inbox. It reuses the inbox's own conventions; there is no new framework, queue or service.
+This document explains how the AI Employees dashboard fits into the existing inbox. It reuses the inbox's own conventions; there is no new framework.
 
 ## 1. How it fits the existing architecture
 
 | Area | Existing convention | How AI Employees uses it |
 |---|---|---|
 | MVC | `routes/web.php` → `App\Controllers\*` → `view()` (extract + require) | `AiAgentController`, views in `resources/views/ai/` |
-| Data | PDO through `db()`, prepared statements only | `AiAgentService` owns all AI Employees SQL |
-| Migrations | `database/migrations/NNN_*.php` returns `function (PDO $pdo)`, tracked in `migrations`, idempotent (`IF NOT EXISTS`, `INSERT IGNORE`, column checks) | 017–020 below. Each has a rollback file in `database/rollback/`. There is also a browser installer (*Set up AI Employees*) for cPanel without a terminal |
+| Data | PDO through `db()`, prepared statements only | `AiAgentService` owns employee/task SQL; `AiTaskCommandService` owns Command Center queue SQL |
+| Migrations | `database/migrations/NNN_*.php` returns `function (PDO $pdo)`, tracked in `migrations`, idempotent (`IF NOT EXISTS`, `INSERT IGNORE`, column checks) | 017–021 below. Each has a rollback file in `database/rollback/`. There is also a browser installer (*Set up AI Employees*) for cPanel without a terminal |
 | Auth | Session login; `role_permissions` table; route middleware `$perm('a\|b')` (any-of) | Existing keys only: viewing needs `reports.view\|automation.manage`, changing needs `automation.manage`, the installer needs `automation.manage\|system.manage` |
 | CSRF | Global for every POST; machine endpoints are exempt and use Header Auth instead | `/api/n8n/agent-task` is added to that exemption list, next to `/api/n8n/reply` and `/api/n8n/action` |
 | Layout | Sidebar in `layout/header.php`; `ep-*` / `int-*` page components | *Workspace → AI Employees*; same hero, KPI cards and card styles |
@@ -26,6 +26,7 @@ Hooks never throw. They do nothing until the tables exist, so deploying the code
 | `ai_agent_events` (017, 018) | Agent activity log | `agent_id, task_id, to_agent_id` · `kind` (`received, started, response, approval_requested, completed, escalated, error, cancelled, handoff, approval, log, status`) · `status` (execution status at that moment) · `message` (redacted) · `created_at` |
 | `ai_agent_task_refs` (020) | Agent execution references | `task_id` · `system` (`n8n_execution, n8n_workflow, n8n_event, n8n_reply, inbox_message, whatsapp_message, lead_followup, external`) · `ref` · unique `(task_id, system, ref)` |
 | `ai_departments` (019) | Departments | `slug, name, requires` (an integration that must exist before its agents can be activated) |
+| `ai_task_commands` (021) | Command Center queue for the future AI Task Orchestrator | `user_id` · `instruction` · `input_type` (`text / voice / mixed`) · `audio_path` (private storage) · `status` (`queued`) |
 | `social_accounts`, `social_posts` (019) | The future Social Media department | Empty in this phase; see `SOCIAL_MEDIA_DEPARTMENT.md` |
 
 Relations: tasks, events and refs belong to an agent or a task and are deleted with it (`ON DELETE CASCADE`). Built-in agents cannot be deleted.
@@ -81,7 +82,7 @@ API responses return ids, statuses and validation errors only, never configurati
 | Inbox → n8n event contract | Unchanged. `message.received` still carries the contract v1 fields only; AI Employees only *records* what happens |
 | No duplicate receivers | `/api/n8n/agent-task` is a new inbound endpoint for agent *reports*; it does not receive Meta or customer messages |
 | No WhatsApp messages from the dashboard | Viewing, approving, pausing and editing send nothing. Test 49 checks the Graph API mock, the n8n webhook, the n8n API and the outbox |
-| Production data | Migrations 017–020 only create or alter the AI Employees tables. Nothing in the inbox's own tables is modified |
+| Production data | Migrations 017–021 only create or alter the AI Employees tables. Nothing in the inbox's own tables is modified |
 
 ## 6. Permissions
 
@@ -92,7 +93,7 @@ Everything goes through the existing session login, the `role_permissions` middl
 | Agent | Nothing. AI Employees is not in their menu, and its pages and JSON return 403 |
 | Manager (`reports.view`) | View the dashboard, departments, task list, agent pages and task status/timeline, **only for the WhatsApp numbers granted to them** (same rule as the inbox, `allowed_channel_ids`). A task on another number returns "not found". They do not see input, result, error text, execution references, decision notes or raw activity messages (they see the event type and task title instead), and they do not see the n8n wiring (agent API, callback) or the manage buttons |
 | Admin (`automation.manage`) | Everything above with full execution details, plus hire, edit, pause, delete and approve/reject (audit-logged) |
-| Super Admin (`system.manage`) | Also the database installer (*Set up AI Employees*, migrations 017–020) |
+| Super Admin (`system.manage`) | Also the database installer (*Set up AI Employees*, migrations 017–021) |
 | n8n (machine) | Only `/api/n8n/agent-task` and `/api/n8n/action` with `X-Awan-Signature` |
 
 There is no n8n management from the dashboard. The Channels → n8n overview needs `credentials.manage` and is read-only by default (section 5).

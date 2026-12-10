@@ -4,6 +4,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const base = (document.querySelector('meta[name="app-url"]')?.content || '').replace(/\/$/, '');
+  const command = { recorder: null, stream: null, blob: null, url: null, timer: null, seconds: 0, recording: false, cancelled: false };
   const STATUS = {
     queued: ['Queued', 'off', 'fa-hourglass-start'], running: ['Running', 'run', 'fa-spinner'], needs_approval: ['Needs approval', 'warn', 'fa-user-check'],
     completed: ['Completed', 'ok', 'fa-circle-check'], failed: ['Failed', 'bad', 'fa-circle-xmark'], cancelled: ['Cancelled', 'off', 'fa-ban'],
@@ -34,7 +35,8 @@
   const live = document.getElementById('aiLive');
   if (live) {
     const every = +live.dataset.refresh || 15000;
-    const busy = () => document.hidden || document.querySelector('.modal.show, .offcanvas.show') || (document.activeElement && live.contains(document.activeElement) && document.activeElement.matches('input, select, textarea'));
+    const busy = () => document.hidden || command.recording || command.blob || document.querySelector('.modal.show, .offcanvas.show')
+      || (document.activeElement && live.contains(document.activeElement) && document.activeElement.matches('input, select, textarea'));
     setInterval(async () => {
       if (busy()) return;
       try {
@@ -93,6 +95,160 @@
     evFilter = c.dataset.filter; sessionStorage.setItem('aiEvFilter', evFilter); applyEvFilter();
   });
   applyEvFilter();
+
+  // ---------- Command Center: text + microphone instructions ----------
+  const commandStatus = (message, tone = '') => {
+    const el = document.querySelector('[data-command-status]');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.toggle('is-error', tone === 'error');
+    el.classList.toggle('is-success', tone === 'success');
+  };
+  const commandClearTimer = () => { if (command.timer) clearInterval(command.timer); command.timer = null; };
+  const commandTime = () => {
+    const m = String(Math.floor(command.seconds / 60)).padStart(2, '0');
+    const s = String(command.seconds % 60).padStart(2, '0');
+    const el = document.querySelector('[data-command-time]');
+    if (el) el.textContent = m + ':' + s;
+  };
+  const commandReset = () => {
+    commandClearTimer();
+    command.recording = false;
+    command.blob = null;
+    if (command.url) URL.revokeObjectURL(command.url);
+    command.url = null;
+    command.stream?.getTracks().forEach(t => t.stop());
+    command.stream = null;
+    command.recorder = null;
+    command.seconds = 0;
+    commandTime();
+    document.querySelectorAll('[data-command-mic]').forEach(b => b.classList.remove('is-recording'));
+    document.querySelectorAll('[data-command-recording]').forEach(p => p.hidden = true);
+    document.querySelectorAll('[data-command-preview]').forEach(p => p.hidden = true);
+    document.querySelectorAll('[data-command-audio]').forEach(a => { a.removeAttribute('src'); a.load(); });
+  };
+  const commandStop = () => {
+    if (command.recorder && command.recorder.state !== 'inactive') command.recorder.stop();
+  };
+  const commandStart = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      commandStatus('Voice recording is not supported in this browser.', 'error'); return;
+    }
+    commandReset();
+    command.cancelled = false;
+    try {
+      command.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const candidates = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+      const mimeType = candidates.find(t => MediaRecorder.isTypeSupported(t));
+      command.recorder = new MediaRecorder(command.stream, mimeType ? { mimeType } : undefined);
+      const recorder = command.recorder;
+      const recorderType = recorder.mimeType || mimeType || 'audio/webm';
+      const chunks = [];
+      command.recording = true;
+      command.seconds = 0;
+      recorder.addEventListener('dataavailable', e => { if (e.data.size) chunks.push(e.data); });
+      recorder.addEventListener('stop', () => {
+        commandClearTimer();
+        command.recording = false;
+        command.stream?.getTracks().forEach(t => t.stop());
+        command.stream = null;
+        command.recorder = null;
+        document.querySelectorAll('[data-command-mic]').forEach(b => b.classList.remove('is-recording'));
+        document.querySelectorAll('[data-command-recording]').forEach(p => p.hidden = true);
+        if (!command.cancelled && chunks.length) {
+          command.blob = new Blob(chunks, { type: recorderType });
+          command.url = URL.createObjectURL(command.blob);
+          document.querySelectorAll('[data-command-audio]').forEach(a => { a.src = command.url; a.load(); });
+          document.querySelectorAll('[data-command-preview]').forEach(p => p.hidden = false);
+          commandStatus('Voice instruction ready. Send it when ready.', 'success');
+        }
+      });
+      recorder.addEventListener('error', () => {
+        commandReset(); commandStatus('The recording failed. Try again.', 'error');
+      });
+      recorder.start(250);
+      document.querySelectorAll('[data-command-mic]').forEach(b => b.classList.add('is-recording'));
+      document.querySelectorAll('[data-command-recording]').forEach(p => p.hidden = false);
+      document.querySelectorAll('[data-command-preview]').forEach(p => p.hidden = true);
+      commandStatus('Recording… tap the microphone or Stop when finished.');
+      commandTime();
+      command.timer = setInterval(() => { command.seconds++; commandTime(); }, 1000);
+    } catch (e) {
+      commandReset();
+      commandStatus(e.name === 'NotAllowedError' ? 'Microphone access was denied.' : 'Could not start the microphone.', 'error');
+    }
+  };
+  const commandRow = c => {
+    const voice = c.input_type !== 'text';
+    return '<li data-command-row="' + esc(c.id) + '"><span class="ai-command-activity-ic"><i class="fa-solid ' + (voice ? 'fa-microphone-lines' : 'fa-align-left') + '"></i></span>'
+      + '<div><p>' + esc(c.instruction || 'Voice instruction') + '</p><span>' + esc(c.input_type === 'mixed' ? 'Text + voice' : (voice ? 'Voice' : 'Text')) + ' · just now</span></div>'
+      + '<b class="ai-command-status tone-queued"><i class="fa-solid fa-hourglass-half"></i> Queued</b></li>';
+  };
+  document.addEventListener('input', e => {
+    if (!e.target.matches('[data-command-instruction]')) return;
+    const count = document.querySelector('[data-command-count]');
+    if (count) count.textContent = e.target.value.length + ' / 3000';
+  });
+  document.addEventListener('click', e => {
+    if (e.target.closest('[data-command-mic]')) {
+      e.preventDefault();
+      command.recording ? commandStop() : commandStart();
+    } else if (e.target.closest('[data-command-stop]')) {
+      e.preventDefault(); commandStop();
+    } else if (e.target.closest('[data-command-cancel]')) {
+      e.preventDefault();
+      command.cancelled = true;
+      if (command.recorder && command.recorder.state !== 'inactive') command.recorder.stop();
+      commandReset();
+      commandStatus('Recording cancelled.');
+    } else if (e.target.closest('[data-command-delete]')) {
+      e.preventDefault();
+      command.cancelled = true;
+      if (command.recorder && command.recorder.state !== 'inactive') command.recorder.stop();
+      commandReset();
+      commandStatus('Recording deleted.');
+    }
+  });
+  document.addEventListener('submit', async e => {
+    if (e.target.id !== 'aiCommandForm') return;
+    e.preventDefault();
+    const instruction = (document.getElementById('aiCommandInstruction')?.value || '').trim();
+    if (!instruction && !command.blob) { commandStatus('Write an instruction or record a voice task.', 'error'); return; }
+    const send = document.getElementById('aiCommandSend');
+    if (send) send.disabled = true;
+    commandStatus('Submitting task…');
+    try {
+      const fd = new FormData(); fd.append('instruction', instruction);
+      if (command.blob) {
+        const ext = command.blob.type.includes('ogg') ? 'ogg' : command.blob.type.includes('mp4') ? 'm4a' : 'webm';
+        fd.append('audio', command.blob, 'voice-instruction.' + ext);
+      }
+      const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+      const r = await fetch(base + '/ai-employees/command', {
+        method: 'POST', body: fd, credentials: 'same-origin',
+        headers: { 'X-CSRF-Token': csrf, 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
+      });
+      const data = await r.json();
+      if (!r.ok || data.ok === false) throw new Error(data.error || 'The task could not be submitted.');
+      const activity = document.querySelector('[data-command-activity]');
+      if (activity) {
+        activity.querySelector('[data-command-empty]')?.remove();
+        activity.insertAdjacentHTML('afterbegin', commandRow({
+          id: data.command.id, input_type: data.command.input_type, instruction,
+        }));
+      }
+      document.getElementById('aiCommandInstruction').value = '';
+      const count = document.querySelector('[data-command-count]'); if (count) count.textContent = '0 / 3000';
+      commandReset();
+      command.cancelled = false;
+      commandStatus('Task submitted and queued for the orchestrator.', 'success');
+      App.toast('Task submitted', 'success', 2500);
+    } catch (err) {
+      commandStatus(err.message || 'The task could not be submitted.', 'error');
+    } finally {
+      if (send) send.disabled = false;
+    }
+  });
 
   // ---------- task drawer ----------
   const drawerEl = document.getElementById('aiTaskDrawer');

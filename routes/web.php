@@ -76,6 +76,8 @@ return [
     ['POST', '/ai-employees/toggle',   [AiAgentController::class, 'toggle'],  $perm('automation.manage')],
     ['POST', '/ai-employees/delete',   [AiAgentController::class, 'delete'],  $perm('automation.manage')],
     ['POST', '/ai-employees/decide',   [AiAgentController::class, 'decide'],  $perm('automation.manage')],
+    ['POST', '/ai-employees/command',  [AiAgentController::class, 'commandSubmit'], $perm('automation.manage')],
+    ['GET',  '/ai-employees/commands', [AiAgentController::class, 'commandRecent'], $perm('reports.view|automation.manage')],
     ['GET',  '/integrations/n8n',                  [IntegrationController::class, 'n8n'],                 $perm('credentials.manage')],
     ['GET',  '/integrations/whatsapp',             [IntegrationController::class, 'whatsapp'],            $perm('channels.view')],
     ['POST', '/integrations/whatsapp/app-id',      [IntegrationController::class, 'saveMetaAppId'],       $perm('credentials.manage')],

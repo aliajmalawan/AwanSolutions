@@ -14,7 +14,7 @@
       <span class="ep-ch-ic" style="width:56px;height:56px;font-size:1.4rem"><i class="fa-solid fa-database"></i></span>
       <div class="flex-grow-1">
         <h2 class="h5 mb-1" style="color:var(--navy)">One-time setup</h2>
-        <p class="text-muted mb-0">AI Employees needs three new database tables (migration 017). They are added next to your data; nothing existing is changed.
+        <p class="text-muted mb-0">AI Employees needs its database tables (migrations 017–021). They are added next to your data; nothing existing is changed.
           Your CSR Agent (WhatsApp AI), the Rules Assistant and the Follow-up Agent join the team automatically.</p>
       </div>
       <?php if (can('system.manage')): ?>
