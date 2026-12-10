@@ -928,6 +928,34 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
 
 /* ============================== AI Employees ============================== */
 .ai-hero { background:radial-gradient(120% 140% at 100% 0%, rgba(124,58,237,.35) 0%, transparent 55%), var(--navy-grad); }
+.ai-command-center { background:#fff; border:1px solid var(--line); border-radius:18px; padding:1.1rem 1.2rem; margin-bottom:1rem; box-shadow:var(--shadow-sm); }
+.ai-command-head { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; margin-bottom:.9rem; }
+.ai-command-eyebrow { display:inline-flex; align-items:center; gap:.45rem; font-size:.68rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:#4338CA; }
+.ai-command-head h2 { font-size:1.15rem; font-weight:800; color:var(--navy); margin:.22rem 0 .15rem; letter-spacing:-.01em; }
+.ai-command-head p { font-size:.78rem; color:var(--muted); margin:0; }
+.ai-command-live { display:inline-flex; align-items:center; gap:.4rem; flex-shrink:0; font-size:.72rem; font-weight:700; color:#15803D; background:#E6F6EC; border-radius:999px; padding:.28rem .65rem; }
+.ai-command-live .ai-live-dot { width:7px; height:7px; }
+.ai-command-grid { display:grid; grid-template-columns:minmax(280px,.9fr) minmax(420px,1.4fr); gap:.85rem; }
+.ai-command-attention { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:.75rem; border-radius:14px; padding:.85rem; min-width:0; }
+.ai-command-attention.tone-warn { background:#FFFBEB; border:1px solid #FDE7B0; }
+.ai-command-attention.tone-bad { background:#FEF2F2; border:1px solid #FECACA; }
+.ai-command-attention.tone-run { background:#EFF6FF; border:1px solid #BFDBFE; }
+.ai-command-attention.tone-ok { background:#F0FDF4; border:1px solid #BBF7D0; }
+.ai-command-attention-ic { width:38px; height:38px; border-radius:11px; display:inline-flex; align-items:center; justify-content:center; background:#fff; font-size:.95rem; }
+.ai-command-attention.tone-warn .ai-command-attention-ic { color:#B45309; } .ai-command-attention.tone-bad .ai-command-attention-ic { color:#DC2626; }
+.ai-command-attention.tone-run .ai-command-attention-ic { color:#2563EB; } .ai-command-attention.tone-ok .ai-command-attention-ic { color:#16A34A; }
+.ai-command-attention div > span { display:block; font-size:.62rem; font-weight:800; letter-spacing:.07em; text-transform:uppercase; color:#7A869C; }
+.ai-command-attention strong { display:block; color:var(--navy); font-size:.88rem; margin:.08rem 0; }
+.ai-command-attention p { font-size:.72rem; color:#5A6678; margin:0; }
+.ai-command-attention > a { color:var(--navy); font-size:.72rem; font-weight:750; text-decoration:none; white-space:nowrap; }
+.ai-command-attention > a:hover { text-decoration:underline; }
+.ai-command-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.55rem; }
+.ai-command-metric { display:flex; align-items:center; gap:.55rem; min-width:0; padding:.65rem .7rem; border:1px solid #E6EBF3; border-radius:12px; background:#FBFCFE; text-decoration:none; transition:border-color .15s, background .15s; }
+.ai-command-metric:hover { border-color:#C5CEDB; background:#fff; }
+.ai-command-metric > i { font-size:.85rem; flex-shrink:0; }
+.ai-command-metric div { min-width:0; }
+.ai-command-metric b { display:block; font-size:1.05rem; line-height:1.1; color:var(--navy); font-variant-numeric:tabular-nums; }
+.ai-command-metric span { display:block; font-size:.68rem; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ai-kpis { grid-template-columns:repeat(6,minmax(0,1fr)); }
 .ai-kpi span { white-space:nowrap; }
 .ai-kpi em { display:block; font-style:normal; font-size:.7rem; color:#8A96AB; margin-top:.1rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -1079,7 +1107,12 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
 .ai-preset { border:1px solid #DDE3EE; background:#fff; border-radius:999px; padding:.35rem .8rem; font-size:.8rem; font-weight:600; color:#3B4659; transition:border-color .15s, transform .15s var(--ease); }
 .ai-preset:hover { border-color:var(--gold); transform:translateY(-1px); }
 @media (max-width:1599.98px) { .ai-kpis { grid-template-columns:repeat(3,minmax(0,1fr)); } }
-@media (max-width:767.98px) { .ai-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } .ai-team { grid-template-columns:1fr; } .ai-board { grid-template-columns:repeat(5,minmax(78vw,1fr)); } .ai-dl { grid-template-columns:1fr; } }
+@media (max-width:1199.98px) { .ai-command-grid { grid-template-columns:1fr; } }
+@media (max-width:767.98px) {
+  .ai-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } .ai-team { grid-template-columns:1fr; } .ai-board { grid-template-columns:repeat(5,minmax(78vw,1fr)); } .ai-dl { grid-template-columns:1fr; }
+  .ai-command-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ai-command-attention { grid-template-columns:auto 1fr; } .ai-command-attention > a { grid-column:2; justify-self:start; }
+}
 @media (prefers-reduced-motion:reduce) { .ai-dot.tone-run, .ai-live-dot, .ai-eq i, .ai-bar.is-live span { animation:none !important; } }
 @media (min-width:768px) { .ai-board { grid-template-columns:repeat(5,minmax(200px,1fr)); } }
 @media (max-width:767.98px) { .ai-board { align-items:start; } .ai-col { min-height:160px; max-height:460px; } }
@@ -1122,7 +1155,10 @@ td .wa-icon-btn { width:28px; height:28px; vertical-align:middle; }
 .ai-planned > summary::after { order:4; }
 .ai-planned > summary i { order:5; font-size:.7rem; transition:transform .2s; }
 .ai-planned:not([open]) > summary i { transform:rotate(-90deg); }
-@media (max-width:575.98px) { .ai-planned > summary em { flex-basis:100%; order:6; } .ai-kpi em { white-space:normal; } }
+@media (max-width:575.98px) {
+  .ai-planned > summary em { flex-basis:100%; order:6; } .ai-kpi em { white-space:normal; }
+  .ai-command-center { padding:.9rem; } .ai-command-head { flex-direction:column; gap:.55rem; } .ai-command-live { align-self:flex-start; }
+}
 
 /* ---- AI Employees: real execution state (no invented %) + activity panel ---- */
 .ai-bar.is-indet { position:relative; }

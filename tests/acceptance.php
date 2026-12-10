@@ -2456,6 +2456,8 @@ $test(46, 'AI Employees: n8n reports tasks, hand-offs and approvals; WhatsApp AI
     // pages
     $pg = $app->get('/ai-employees');
     t_ok($pg['code'] === 200 && str_contains($pg['body'], 'Test Planner') && str_contains($pg['body'], 'Plan next week') && str_contains($pg['body'], 'CSR Agent'), 'the AI Employees dashboard lists the team and the task board');
+    t_ok(str_contains($pg['body'], 'AI Employee Command Center') && str_contains($pg['body'], 'id="aiCommandCenter"')
+        && strpos($pg['body'], 'id="aiCommandCenter"') < strpos($pg['body'], 'class="ep-kpis ai-kpis"'), 'the live AI Employee Command Center appears at the top of the dashboard');
     $cards = []; foreach (preg_split('#(?=<article class="ai-agent )#', $pg['body']) as $chunk) if (preg_match('#<h3><a [^>]+>([^<]+)</a></h3>#', $chunk, $hm)) $cards[html_entity_decode($hm[1])] = substr($chunk, 0, strpos($chunk, '</article>') ?: strlen($chunk));
     $csrCard = $cards['CSR Agent'] ?? '';
     t_ok($csrCard && str_contains($csrCard, 'Customer Support') && str_contains($csrCard, 'Claude') && str_contains($csrCard, '>n8n<') && str_contains($csrCard, 'Customer queries') && str_contains($csrCard, 'Current task')

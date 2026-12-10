@@ -10,6 +10,53 @@ $cols = [
 ];
 ?>
 <?php $S = $summary; $n = fn(int $v) => number_format($v); ?>
+<section class="ai-command-center" id="aiCommandCenter" aria-labelledby="aiCommandCenterTitle">
+  <header class="ai-command-head">
+    <div>
+      <span class="ai-command-eyebrow"><i class="fa-solid fa-tower-broadcast"></i> AI Employee Command Center</span>
+      <h2 id="aiCommandCenterTitle">Live operations overview</h2>
+      <p>One place to see what your AI team is doing and what needs your decision.</p>
+    </div>
+    <span class="ai-command-live"><span class="ai-live-dot"></span> Live</span>
+  </header>
+  <?php
+    if ($S['approval'] > 0) {
+      $attention = ['tone-warn', 'fa-user-check', 'Review required', $S['approval'] . ' task' . ($S['approval'] === 1 ? '' : 's') . ' waiting for approval', url('/ai-employees/tasks?status=needs_approval'), 'Review approvals'];
+    } elseif ($S['failed'] > 0) {
+      $attention = ['tone-bad', 'fa-triangle-exclamation', 'Failures need attention', $S['failed'] . ' task' . ($S['failed'] === 1 ? '' : 's') . ' failed or was cancelled', url('/ai-employees/tasks?status=failed'), 'Review failures'];
+    } elseif ($S['running'] > 0) {
+      $attention = ['tone-run', 'fa-bolt', 'AI team is working', $S['running'] . ' task' . ($S['running'] === 1 ? '' : 's') . ' running now', url('/ai-employees/tasks?status=running'), 'View running tasks'];
+    } else {
+      $attention = ['tone-ok', 'fa-circle-check', 'All clear', 'No approvals, failures or running tasks need attention', url('/ai-employees/tasks'), 'View all tasks'];
+    }
+  ?>
+  <div class="ai-command-grid">
+    <div class="ai-command-attention <?= $attention[0] ?>">
+      <span class="ai-command-attention-ic"><i class="fa-solid <?= $attention[1] ?>"></i></span>
+      <div class="min-w-0">
+        <span>Current focus</span>
+        <strong><?= e($attention[2]) ?></strong>
+        <p><?= e($attention[3]) ?></p>
+      </div>
+      <a href="<?= $attention[4] ?>"><?= e($attention[5]) ?> <i class="fa-solid fa-arrow-right"></i></a>
+    </div>
+    <div class="ai-command-metrics" aria-label="Live AI team counts">
+      <a href="<?= url('/ai-employees/tasks?status=running') ?>" class="ai-command-metric">
+        <i class="fa-solid fa-bolt tone-run"></i><div><b><?= $n($S['running']) ?></b><span>Running now</span></div>
+      </a>
+      <a href="<?= url('/ai-employees/tasks?status=needs_approval') ?>" class="ai-command-metric">
+        <i class="fa-solid fa-user-check tone-warn"></i><div><b><?= $n($S['approval']) ?></b><span>Needs approval</span></div>
+      </a>
+      <a href="<?= url('/ai-employees/tasks?status=queued') ?>" class="ai-command-metric">
+        <i class="fa-solid fa-hourglass-half tone-off"></i><div><b><?= $n($S['queued']) ?></b><span>Queued</span></div>
+      </a>
+      <a href="<?= url('/ai-employees/tasks') ?>" class="ai-command-metric">
+        <i class="fa-solid fa-circle-check tone-ok"></i><div><b><?= $n($S['completed_today']) ?></b><span>Done today</span></div>
+      </a>
+    </div>
+  </div>
+</section>
+
 <div class="ep-kpis ai-kpis" aria-label="AI Employees overview">
   <div class="ep-kpi ai-kpi"><span class="ic navy"><i class="fa-solid fa-robot"></i></span><div><b><?= $n($S['agents']) ?></b><span>Total AI agents</span><em><?= $S['planned'] ?> planned · <?= $S['paused'] ?> paused</em></div></div>
   <div class="ep-kpi ai-kpi"><span class="ic green"><i class="fa-solid fa-user-check"></i></span><div><b><?= $n($S['active']) ?></b><span>Active agents</span><em><?= $S['working_agents'] ?> working right now</em></div></div>
