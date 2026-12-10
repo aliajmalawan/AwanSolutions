@@ -26,7 +26,7 @@ final class AiAgentService
         'handoff' => ['Handed over work', 'info', 'fa-share'], 'approval' => ['Approval decision', 'ok', 'fa-gavel'],
         'log' => ['Update', 'off', 'fa-circle-info'], 'status' => ['Status change', 'off', 'fa-toggle-on'],
     ];
-    public const MIGRATIONS = ['017_ai_agents.php', '018_ai_agent_roster.php', '019_social_media_department.php', '020_ai_agent_refs_and_secrets.php', '021_ai_task_commands.php'];
+    public const MIGRATIONS = ['017_ai_agents.php', '018_ai_agent_roster.php', '019_social_media_department.php', '020_ai_agent_refs_and_secrets.php'];
     /** execution reference systems => label (ai_agent_task_refs.system) */
     public const REF_SYSTEMS = ['n8n_execution' => 'n8n execution', 'n8n_workflow' => 'n8n workflow', 'n8n_event' => 'n8n event id', 'n8n_reply' => 'n8n reply id',
         'inbox_message' => 'Inbox message', 'whatsapp_message' => 'WhatsApp message id', 'lead_followup' => 'Lead follow-up', 'external' => 'Your id (external_id)'];
@@ -41,7 +41,7 @@ final class AiAgentService
     public static function ready(): bool
     {
         if (self::$ready !== null) return self::$ready;
-        try { db()->query('SELECT department FROM ai_agents LIMIT 1'); db()->query('SELECT status FROM ai_agent_events LIMIT 1'); db()->query('SELECT requires FROM ai_departments LIMIT 1'); db()->query('SELECT callback_enc FROM ai_agents LIMIT 1'); db()->query('SELECT 1 FROM ai_agent_task_refs LIMIT 1'); db()->query('SELECT 1 FROM ai_agent_tasks LIMIT 1'); db()->query('SELECT 1 FROM ai_agent_events LIMIT 1'); db()->query('SELECT 1 FROM ai_task_commands LIMIT 1'); return self::$ready = true; }
+        try { db()->query('SELECT department FROM ai_agents LIMIT 1'); db()->query('SELECT status FROM ai_agent_events LIMIT 1'); db()->query('SELECT requires FROM ai_departments LIMIT 1'); db()->query('SELECT callback_enc FROM ai_agents LIMIT 1'); db()->query('SELECT 1 FROM ai_agent_task_refs LIMIT 1'); db()->query('SELECT 1 FROM ai_agent_tasks LIMIT 1'); db()->query('SELECT 1 FROM ai_agent_events LIMIT 1'); return self::$ready = true; }
         catch (\Throwable) { return self::$ready = false; }
     }
 

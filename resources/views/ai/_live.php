@@ -1,5 +1,5 @@
 <?php
-/** Live part of AI Employees (re-rendered every few seconds). @var array $agents @var array $board @var array $events @var array $daily @var array $counts @var array $summary @var array $commands @var bool $manage */
+/** Live part of AI Employees (re-rendered every few seconds). @var array $agents @var array $board @var array $events @var array $daily @var array $counts @var array $summary @var bool $manage */
 require_once __DIR__ . '/_helpers.php';
 $cols = [
     'running' => ['Running', 'fa-bolt', 'run', $counts['running']],
@@ -10,99 +10,7 @@ $cols = [
 ];
 ?>
 <?php $S = $summary; $n = fn(int $v) => number_format($v); ?>
-<section class="ai-command-center" id="aiCommandCenter" aria-labelledby="aiCommandCenterTitle">
-  <header class="ai-command-head">
-    <div>
-      <span class="ai-command-eyebrow"><i class="fa-solid fa-tower-broadcast"></i> AI Employee Command Center</span>
-      <h2 id="aiCommandCenterTitle">Live operations overview</h2>
-      <p>One place to see what your AI team is doing and what needs your decision.</p>
-    </div>
-    <span class="ai-command-live"><span class="ai-live-dot"></span> Live</span>
-  </header>
-  <?php
-    if ($S['approval'] > 0) {
-      $attention = ['tone-warn', 'fa-user-check', 'Review required', $S['approval'] . ' task' . ($S['approval'] === 1 ? '' : 's') . ' waiting for approval', url('/ai-employees/tasks?status=needs_approval'), 'Review approvals'];
-    } elseif ($S['failed'] > 0) {
-      $attention = ['tone-bad', 'fa-triangle-exclamation', 'Failures need attention', $S['failed'] . ' task' . ($S['failed'] === 1 ? '' : 's') . ' failed or was cancelled', url('/ai-employees/tasks?status=failed'), 'Review failures'];
-    } elseif ($S['running'] > 0) {
-      $attention = ['tone-run', 'fa-bolt', 'AI team is working', $S['running'] . ' task' . ($S['running'] === 1 ? '' : 's') . ' running now', url('/ai-employees/tasks?status=running'), 'View running tasks'];
-    } else {
-      $attention = ['tone-ok', 'fa-circle-check', 'All clear', 'No approvals, failures or running tasks need attention', url('/ai-employees/tasks'), 'View all tasks'];
-    }
-  ?>
-  <div class="ai-command-grid">
-    <div class="ai-command-attention <?= $attention[0] ?>">
-      <span class="ai-command-attention-ic"><i class="fa-solid <?= $attention[1] ?>"></i></span>
-      <div class="min-w-0">
-        <span>Current focus</span>
-        <strong><?= e($attention[2]) ?></strong>
-        <p><?= e($attention[3]) ?></p>
-      </div>
-      <a href="<?= $attention[4] ?>"><?= e($attention[5]) ?> <i class="fa-solid fa-arrow-right"></i></a>
-    </div>
-    <div class="ai-command-metrics" aria-label="Live AI team counts">
-      <a href="<?= url('/ai-employees/tasks?status=running') ?>" class="ai-command-metric">
-        <i class="fa-solid fa-bolt tone-run"></i><div><b><?= $n($S['running']) ?></b><span>Running now</span></div>
-      </a>
-      <a href="<?= url('/ai-employees/tasks?status=needs_approval') ?>" class="ai-command-metric">
-        <i class="fa-solid fa-user-check tone-warn"></i><div><b><?= $n($S['approval']) ?></b><span>Needs approval</span></div>
-      </a>
-      <a href="<?= url('/ai-employees/tasks?status=queued') ?>" class="ai-command-metric">
-        <i class="fa-solid fa-hourglass-half tone-off"></i><div><b><?= $n($S['queued']) ?></b><span>Queued</span></div>
-      </a>
-      <a href="<?= url('/ai-employees/tasks') ?>" class="ai-command-metric">
-        <i class="fa-solid fa-circle-check tone-ok"></i><div><b><?= $n($S['completed_today']) ?></b><span>Done today</span></div>
-      </a>
-    </div>
-  </div>
-  <div class="ai-command-work">
-    <?php if ($manage): ?>
-    <form class="ai-command-composer" id="aiCommandForm" novalidate>
-      <div class="ai-command-composer-head">
-        <div><span><i class="fa-solid fa-wand-magic-sparkles"></i> New task</span><p>Write it or record a voice instruction. The future AI Task Orchestrator will route it to the right employee.</p></div>
-        <span class="ai-command-ready"><i class="fa-solid fa-circle-check"></i> Orchestrator-ready queue</span>
-      </div>
-      <label for="aiCommandInstruction" class="visually-hidden">Task instruction</label>
-      <div class="ai-command-input-wrap">
-        <textarea id="aiCommandInstruction" name="instruction" class="form-control" rows="3" maxlength="3000" placeholder="Example: Prepare next week's social media plan for the Marketing department…" data-command-instruction></textarea>
-        <button type="button" class="ai-command-mic" data-command-mic aria-label="Record a voice instruction" title="Record a voice instruction"><i class="fa-solid fa-microphone"></i></button>
-      </div>
-      <div class="ai-command-recording" data-command-recording hidden>
-        <span class="ai-command-recording-dot"></span>
-        <span><b data-command-recording-label>Recording</b> <time data-command-time>00:00</time></span>
-        <button type="button" class="btn btn-sm btn-light" data-command-stop><i class="fa-solid fa-stop"></i> Stop</button>
-        <button type="button" class="btn btn-sm btn-outline-danger" data-command-cancel><i class="fa-solid fa-xmark"></i> Cancel</button>
-      </div>
-      <div class="ai-command-preview" data-command-preview hidden>
-        <audio controls preload="metadata" data-command-audio></audio>
-        <span><i class="fa-solid fa-file-waveform"></i> Voice instruction ready</span>
-        <button type="button" class="btn btn-sm btn-outline-danger" data-command-delete><i class="fa-solid fa-trash-can"></i> Delete</button>
-      </div>
-      <div class="ai-command-footer">
-        <div class="ai-command-hint"><span data-command-count>0 / 3000</span><span data-command-status role="status" aria-live="polite">Text or voice can be submitted.</span></div>
-        <button type="submit" class="btn btn-primary" id="aiCommandSend" data-command-send><i class="fa-solid fa-paper-plane"></i> Send Task</button>
-      </div>
-    </form>
-    <?php else: ?>
-    <div class="ai-command-readonly"><i class="fa-solid fa-lock"></i><div><b>Command submission is restricted</b><p>Ask an automation manager to submit instructions to the AI Task Orchestrator.</p></div></div>
-    <?php endif; ?>
-    <section class="ai-command-activity" aria-labelledby="aiCommandActivityTitle">
-      <header><div><span>Recent task activity</span><h3 id="aiCommandActivityTitle">Your latest submissions</h3></div><a href="<?= url('/ai-employees/tasks') ?>">View task board <i class="fa-solid fa-arrow-right"></i></a></header>
-      <ol data-command-activity>
-        <?php foreach ($commands as $command): ?>
-          <li data-command-row="<?= (int)$command['id'] ?>">
-            <span class="ai-command-activity-ic"><i class="fa-solid <?= $command['input_type'] === 'text' ? 'fa-align-left' : 'fa-microphone-lines' ?>"></i></span>
-            <div><p><?= e($command['instruction'] !== '' ? $command['instruction'] : 'Voice instruction') ?></p><span><?= e(ucfirst($command['input_type'])) ?> · <?= e(ai_ago($command['created_at'])) ?></span></div>
-            <b class="ai-command-status tone-queued"><i class="fa-solid fa-hourglass-half"></i> Queued</b>
-          </li>
-        <?php endforeach; ?>
-        <?php if (!$commands): ?>
-          <li class="ai-command-empty" data-command-empty><i class="fa-regular fa-paper-plane"></i><span>No tasks submitted yet. Your next instruction will appear here.</span></li>
-        <?php endif; ?>
-      </ol>
-    </section>
-  </div>
-</section>
+<?php view('ai/_command_center', ['manage' => $manage]); ?>
 
 <div class="ep-kpis ai-kpis" aria-label="AI Employees overview">
   <div class="ep-kpi ai-kpi"><span class="ic navy"><i class="fa-solid fa-robot"></i></span><div><b><?= $n($S['agents']) ?></b><span>Total AI agents</span><em><?= $S['planned'] ?> planned · <?= $S['paused'] ?> paused</em></div></div>

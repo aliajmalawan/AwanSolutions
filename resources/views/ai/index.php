@@ -1,6 +1,6 @@
 <?php
 /** Dashboard → AI Employees. @var array $agents @var bool $manage @var bool $n8nOk */
-view('layout/header', compact('title', 'active'));
+view('layout/header', ['title' => $title, 'active' => $active, 'styles' => ['css/command-center.css']]);
 ?>
 <div class="page-pad int-page ep-page ai-page">
   <section class="ep-hero ai-hero">
@@ -20,9 +20,10 @@ view('layout/header', compact('title', 'active'));
   </section>
 
   <div id="aiLive" data-refresh="15000">
-    <?php view('ai/_live', compact('agents', 'board', 'events', 'daily', 'counts', 'summary', 'departments', 'commands', 'manage')); ?>
+    <?php view('ai/_live', compact('agents', 'board', 'events', 'daily', 'counts', 'summary', 'departments', 'manage')); ?>
   </div>
 </div>
 <?php view('ai/_shared', ['manage' => $manage]); ?>
+<script src="<?= asset('js/command-center.js') ?>" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
 <?php view('layout/footer'); ?>
